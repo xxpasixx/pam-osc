@@ -1,6 +1,7 @@
 import type {
   ConnectionStatus,
   ConsoleState,
+  ConsoleUninstallResult,
   DeviceStatus,
   EngineConfig,
   EngineEvents,
@@ -22,6 +23,7 @@ export interface EngineLike {
   stop(): Promise<void>;
   checkConnection(options?: { quiet?: boolean }): void;
   outputTest(mappingId: string): Promise<{ ok: true } | { ok: false; error: string }>;
+  uninstallFromConsole(): Promise<ConsoleUninstallResult>;
   on<E extends keyof EngineEvents>(event: E, listener: EngineEvents[E]): unknown;
 }
 
@@ -142,6 +144,13 @@ export class EngineHost {
   async outputTest(mappingId: string): Promise<{ ok: true } | { ok: false; error: string }> {
     if (this.state !== "running") return { ok: false, error: "engine is not running" };
     return this.engine.outputTest(mappingId);
+  }
+
+  /** PAM-18 AC-5 passthrough — needs the running bridge's OSC line to the console. */
+  async uninstallFromConsole(): Promise<ConsoleUninstallResult> {
+    if (this.state !== "running")
+      return { ok: false, error: "start the bridge first - the request goes over its OSC connection" };
+    return this.engine.uninstallFromConsole();
   }
 
   async shutdown(): Promise<void> {

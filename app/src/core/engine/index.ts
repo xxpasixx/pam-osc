@@ -5,6 +5,7 @@ export {
   type ConnectionState,
   type ConnectionStatus,
   type ConsoleState,
+  type ConsoleUninstallResult,
   type DeviceStatus,
   type EngineConfig,
   type EngineEvents,

@@ -12,6 +12,7 @@ import type {
   UsbExportInfo,
 } from "../../../shared/ipc.js";
 import { isPort, type OscConfigValues } from "../../../shared/osc-config.js";
+import type { ConsoleUninstallResult } from "../../../core/engine/types.js";
 import { comparePluginVersions } from "../../../shared/plugin-version.js";
 import { ma3Checklist, settledConnection } from "../ma3-checklist.js";
 import { REIMPORT_HINT } from "../plugin-update.js";
@@ -110,9 +111,7 @@ function InstallRow({
         <span className="board">{present ? presentDetail : "not installed yet"}</span>
         {problem && <span className="board">{problem}</span>}
         {result?.status === "installed" && <span className="board">✓ installed to {result.target}</span>}
-        {result?.status === "installed" && asset === "plugin" && (
-          <span className="board">{REIMPORT_HINT}</span>
-        )}
+        {result?.status === "installed" && asset === "plugin" && <span className="board">{REIMPORT_HINT}</span>}
         {result?.status === "error" && (
           <>
             <span className="board">failed: {result.error}</span>
@@ -236,7 +235,7 @@ function InstallCard({ info, osc, onRefresh }: { info: Ma3SetupInfo; osc: OscTar
           <InstallRow
             install={install}
             asset="plugin"
-            label="Plugin (pam-osc Start Stop / Settings)"
+            label="Plugin (pam-osc)"
             present={install.hasPamOsc}
             presentDetail={`installed, version ${install.installedVersion ?? "unknown"}`}
             bundledLabel={`version ${info.bundledVersion ?? "the bundled one"}`}
@@ -564,15 +563,104 @@ function PluginCard({ check }: { check?: { live: boolean; context: CheckContext 
           <strong>Import</strong>.
         </li>
         <li>
-          Pick <code>pam-osc</code> (the plugin you copied over) and import both plugins.
+          Pick <code>pam-osc</code> (the plugin you copied over) and import it.
         </li>
         <li>
-          Run <strong>“pam-osc Start Stop”</strong> — once per session. “pam-osc Settings” configures colors, names and
-          more.
+          Run <strong>“pam-osc”</strong> — once per session. On start it checks the OSC entries and creates missing
+          ones; running it again offers Stop, Settings, an OSC re-check and Remove pam-osc from console. An old “pam-osc
+          Settings” plugin from an earlier version can be deleted.
         </li>
       </ol>
       {check && <ConnectionCheck target="connected" live={check.live} context={check.context} />}
     </section>
+  );
+}
+
+/**
+ * PAM-18 AC-5: remove pam-osc from the console — QuickKeys, the CMD macro,
+ * the two pam-osc OSC entries and the plugin. Needs the plugin answering over
+ * the running bridge; asks once before it ends the console connection.
+ */
+function RemoveFromConsoleCard({ check }: { check?: CheckContext }) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<ConsoleUninstallResult | undefined>();
+  const [bridgeStopped, setBridgeStopped] = useState<boolean | undefined>();
+  const pluginAnswers = check?.engineState === "running" && check.connection?.state === "connected";
+
+  const run = useCallback(async () => {
+    setConfirming(false);
+    setBusy(true);
+    setResult(undefined);
+    setBridgeStopped(undefined);
+    try {
+      const outcome = await window.pamOsc.uninstallFromConsole();
+      setResult(outcome);
+      // The console side is gone: stop the bridge so its periodic config sync
+      // can't recreate anything over a surviving command line (review finding 7).
+      if (outcome.ok) {
+        try {
+          await window.pamOsc.stopEngine();
+          setBridgeStopped(true);
+        } catch {
+          setBridgeStopped(false);
+        }
+      }
+    } catch (error) {
+      setResult({ ok: false, error: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  return (
+    <details className="advanced">
+      <summary>Remove pam-osc from the console</summary>
+      <section className="card" aria-label="Remove pam-osc from the console">
+        <p>
+          Deletes what pam-osc created in this showfile: the <code>pam-osc_…</code> QuickKeys, the{" "}
+          <code>pam-osc_CMD</code> macro, the OSC entries <code>pam-osc</code> and <code>pam-osc-receive</code>, the
+          plugin itself and the old “pam-osc Start Stop” / “pam-osc Settings” plugins. Your own QuickKeys, macros and
+          OSC lines stay. Save the show afterwards to keep the change.
+        </p>
+        {!pluginAnswers && !result && (
+          <p className="board">
+            Available while the bridge runs and the plugin answers (status “connected”). Without the app: run the plugin
+            on the console and choose “Remove pam-osc from console”.
+          </p>
+        )}
+        {result?.ok && (
+          <p className="board" role="status">
+            ✓ The console removed {result.quickkeysRemoved} QuickKeys
+            {result.macroRemoved ? " and the CMD macro" : ""} and is now removing its OSC entries and the plugin — the
+            console’s command line feedback shows whether that worked.{" "}
+            {bridgeStopped === true && "The bridge was stopped. "}
+            {bridgeStopped === false && "Stop the bridge yourself (Status tab). "} Save the show on the console.
+          </p>
+        )}
+        {result && !result.ok && (
+          <p className="board" role="alert">
+            {result.unknown ? "Unclear: " : "Not done: "}
+            {result.error}
+          </p>
+        )}
+        <div className="section-actions">
+          {confirming ? (
+            <>
+              <span className="board">This ends the console connection. Remove pam-osc from the console?</span>
+              <button className="primary" onClick={() => void run()}>
+                Remove
+              </button>
+              <button onClick={() => setConfirming(false)}>Cancel</button>
+            </>
+          ) : (
+            <button disabled={!pluginAnswers || busy} onClick={() => setConfirming(true)}>
+              {busy ? "Removing …" : "Remove pam-osc from console …"}
+            </button>
+          )}
+        </div>
+      </section>
+    </details>
   );
 }
 
@@ -669,31 +757,34 @@ export function Ma3SetupView({
       connection: settled,
     });
     return (
-      <Ma3Checklist
-        steps={steps}
-        bodies={{
-          files: (
-            <>
-              {oscTarget}
-              {primary}
-              <details className="advanced">
-                <summary>{secondaryLabel}</summary>
-                {secondary}
-              </details>
-            </>
-          ),
-          // One live check in the tab (PAM-35 AC-8): the plugin step polls for both.
-          osc: (
-            <OscCard
-              values={values}
-              pick={pick}
-              feedbackIp={feedbackIp}
-              check={check ? { live: false, context: check } : undefined}
-            />
-          ),
-          plugin: <PluginCard check={check ? { live: true, context: check } : undefined} />,
-        }}
-      />
+      <>
+        <Ma3Checklist
+          steps={steps}
+          bodies={{
+            files: (
+              <>
+                {oscTarget}
+                {primary}
+                <details className="advanced">
+                  <summary>{secondaryLabel}</summary>
+                  {secondary}
+                </details>
+              </>
+            ),
+            // One live check in the tab (PAM-35 AC-8): the plugin step polls for both.
+            osc: (
+              <OscCard
+                values={values}
+                pick={pick}
+                feedbackIp={feedbackIp}
+                check={check ? { live: false, context: check } : undefined}
+              />
+            ),
+            plugin: <PluginCard check={check ? { live: true, context: check } : undefined} />,
+          }}
+        />
+        <RemoveFromConsoleCard check={check} />
+      </>
     );
   }
 

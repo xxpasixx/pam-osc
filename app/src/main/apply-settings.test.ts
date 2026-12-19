@@ -32,6 +32,9 @@ class FakeEngine implements EngineLike {
   async outputTest(): Promise<{ ok: true }> {
     return { ok: true };
   }
+  async uninstallFromConsole(): Promise<{ ok: true; quickkeysRemoved: number; macroRemoved: boolean }> {
+    return { ok: true, quickkeysRemoved: 0, macroRemoved: false };
+  }
   on(): unknown {
     return this;
   }

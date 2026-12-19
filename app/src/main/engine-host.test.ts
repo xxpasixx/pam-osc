@@ -36,6 +36,7 @@ describe("EngineHost.autoStart (AC-4)", () => {
       stop: async () => {},
       checkConnection: () => {},
       outputTest: async () => ({ ok: true }) as const,
+      uninstallFromConsole: async () => ({ ok: true, quickkeysRemoved: 0, macroRemoved: false }) as const,
       on: () => undefined,
     };
     const { host, states } = makeHost(engine);
@@ -55,6 +56,7 @@ describe("EngineHost.autoStart (AC-4)", () => {
       stop: async () => {},
       checkConnection: () => {},
       outputTest: async () => ({ ok: true }) as const,
+      uninstallFromConsole: async () => ({ ok: true, quickkeysRemoved: 0, macroRemoved: false }) as const,
       on: () => undefined,
     };
     const { host, states } = makeHost(engine);

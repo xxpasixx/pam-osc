@@ -29,3 +29,11 @@ AC-1–AC-4 PASS, AC-5 correctly deferred. No Critical/High from this build. The
 ## Update 2026-07-19 — QuickKey injection closed (app-side)
 
 The QuickKey code is now sanitised to `[A-Za-z0-9_]` before the `/cmd` embed (`input-router.ts` `safeQuickKeyCode`), closing the hand-edited/imported breakout noted above. Spec delta AC-6. Tests: `quickkey-escape.test.ts`. Still Building (AC-5 uninstall onPC-pending).
+
+## Update 2026-12-19 — AC-5 full uninstall built (plugin 2.0.0.8)
+
+AC-5 is now implemented as the design's **full** uninstall: `pam-osc_*` QuickKeys → `pam-osc_CMD` macro → report to the app (`/status/uninstalling` ack, then `/status/uninstalled,ii,<quickkeys>,<macro>`) → the OSC entries `pam-osc` / `pam-osc-receive` (exact names, verified deletes) → GlobalVars → old "pam-osc Start Stop"/"pam-osc Settings" plugins → the plugin itself. Triggers: plugin popup "Remove pam-osc from console" (with `Confirm`) or the `uninstall` argument, which the app sends from MA3 Setup → "Remove pam-osc from the console" (inline confirm; the app stops the bridge afterwards). The trigger-location open question is resolved: MA3 Setup tab, collapsed at the bottom.
+
+Two independent review passes (findings: wrong-line delete risk, UI over-claiming, timeout too short for ~110 deletes, `;` in the SendOSC payload, missing confirmations) — all fixed. Tests: `console-uninstall.test.ts` (ack/report/timeout/unclear/stop/refusal paths), Lua tests for the QuickKey name filter and the delete safety.
+
+**Verdict:** code approved for a labelled public beta; **AC-5 stays unverified on onPC** (OSCBase delete, plugin self-delete, `/NoConfirmation`, the `,ii` report). Status In Review until that session.
