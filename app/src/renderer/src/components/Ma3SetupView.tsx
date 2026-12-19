@@ -592,7 +592,11 @@ function RemoveFromConsoleCard({ check }: { check?: CheckContext }) {
     setBusy(true);
     setResult(undefined);
     try {
-      setResult(await window.pamOsc.uninstallFromConsole());
+      const outcome = await window.pamOsc.uninstallFromConsole();
+      setResult(outcome);
+      // The console side is gone: stop the bridge so its periodic config sync
+      // can't recreate anything over a surviving command line (review finding 7).
+      if (outcome.ok) await window.pamOsc.stopEngine();
     } catch (error) {
       setResult({ ok: false, error: error instanceof Error ? error.message : String(error) });
     } finally {
@@ -605,9 +609,10 @@ function RemoveFromConsoleCard({ check }: { check?: CheckContext }) {
       <summary>Remove pam-osc from the console</summary>
       <section className="card" aria-label="Remove pam-osc from the console">
         <p>
-          Deletes everything pam-osc created in this showfile: the <code>pam-osc_…</code> QuickKeys, the{" "}
-          <code>pam-osc_CMD</code> macro, the OSC entries <code>pam-osc</code> and <code>pam-osc-receive</code>, and the
-          plugin itself. Your own QuickKeys, macros and OSC lines stay. Save the show afterwards to keep the change.
+          Deletes what pam-osc created in this showfile: the <code>pam-osc_…</code> QuickKeys, the{" "}
+          <code>pam-osc_CMD</code> macro, the OSC entries <code>pam-osc</code> and <code>pam-osc-receive</code>, the
+          plugin itself and the old “pam-osc Start Stop” / “pam-osc Settings” plugins. Your own QuickKeys, macros and
+          OSC lines stay. Save the show afterwards to keep the change.
         </p>
         {!pluginAnswers && !result && (
           <p className="board">
@@ -618,13 +623,15 @@ function RemoveFromConsoleCard({ check }: { check?: CheckContext }) {
         {result?.ok && (
           <p className="board" role="status">
             ✓ The console removed {result.quickkeysRemoved} QuickKeys
-            {result.macroRemoved ? " and the CMD macro" : ""}. It then removed its OSC entries and the plugin, so the
-            connection has ended — the console’s command line feedback lists the details. Save the show.
+            {result.macroRemoved ? " and the CMD macro" : ""} and is now removing its OSC entries and the plugin — the
+            console’s command line feedback shows whether that worked. The bridge was stopped. Save the show on the
+            console.
           </p>
         )}
         {result && !result.ok && (
           <p className="board" role="alert">
-            Not removed: {result.error}
+            {result.unknown ? "Unclear: " : "Not removed: "}
+            {result.error}
           </p>
         )}
         <div className="section-actions">

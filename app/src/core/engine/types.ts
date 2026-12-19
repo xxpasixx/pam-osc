@@ -33,8 +33,10 @@ export interface EngineTiming {
   configHeartbeatMs: number;
   /** PAM-25: replay the feedback cache this often to devices with resendFeedback. */
   feedbackResendMs: number;
-  /** PAM-18 AC-5: wait this long for the plugin's /status/uninstalled answer. */
+  /** PAM-18 AC-5: wait this long for the plugin to acknowledge the request (/status/uninstalling). */
   uninstallTimeoutMs: number;
+  /** PAM-18 AC-5: once acknowledged, wait this long for the /status/uninstalled report. */
+  uninstallReportTimeoutMs: number;
 }
 
 /**
@@ -44,7 +46,11 @@ export interface EngineTiming {
  */
 export type ConsoleUninstallResult =
   | { ok: true; quickkeysRemoved: number; macroRemoved: boolean }
-  | { ok: false; error: string };
+  | {
+      ok: false;
+      error: string;
+      /** true when the console started removing but never reported back. */ unknown?: boolean;
+    };
 
 /** The v1 constants — bit-parity with the Open Stage Control module. */
 export const DEFAULT_TIMING: EngineTiming = {
@@ -58,7 +64,8 @@ export const DEFAULT_TIMING: EngineTiming = {
   cmdAckTimeoutMs: 300,
   configHeartbeatMs: 30000,
   feedbackResendMs: 2000,
-  uninstallTimeoutMs: 6000,
+  uninstallTimeoutMs: 5000,
+  uninstallReportTimeoutMs: 60000,
 };
 
 /**

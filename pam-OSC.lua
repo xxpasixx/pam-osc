@@ -404,7 +404,7 @@ local function getMasterEnabled(masterName)
     end
 end
 
-local function createQuickeysIfNotExists()
+local function createQuickeysIfNotExists(onProgress)
     local quickeys = {"ALIGN", "ASSIGN", "ASTERISK", "AT", "BLACK", "BLIND", "CHANNEL", "CLEAR", "COPY", "CUE", "DEF_GO",
                   "DEF_GOBACK", "DEF_PAUSE", "DELETE", "DOT", "DOUBLE_SPEED", "DOWN", "EDIT", "ESC", "EXECUTOR", "FIX",
                   "FIXTURE", "FLASH", "FLIP", "FREEZE", "FULL", "GO", "GOBACK", "GOBACKFAST", "GOFAST", "GOTO", "GRID",
@@ -434,6 +434,7 @@ local function createQuickeysIfNotExists()
                     Cmd("Store Quickey " .. currentPool .. ' "' .. quickeyName .. '"')
                     Cmd('Set Quickey ' .. currentPool .. '  Code "' .. quickeyCode .. '"')
                     Printf("Quickey '" .. quickeyName .. "' created on Pool " .. currentPool)
+                    if onProgress then onProgress() end
                     currentPool = currentPool + 1
                     found = true
                 else
@@ -979,10 +980,14 @@ local function planOscCheck(entries, isOnPC)
         -- Review BUG-4: only a value that was actually read counts (nil = unreadable).
         plan.warnings[#plan.warnings + 1] = 'OSC entry "' .. OSC_ENTRY_NAME ..
             '" must have Send Command switched on, or no feedback reaches the app.'
-    elseif feedback.mode ~= nil and feedback.mode ~= "" and not string.find(string.lower(feedback.mode), "udp", 1, true) then
+    elseif feedback.mode ~= nil and string.find(string.lower(feedback.mode), "tcp", 1, true) then
         plan.warnings[#plan.warnings + 1] = 'OSC entry "' .. OSC_ENTRY_NAME .. '" uses mode ' .. feedback.mode ..
             ' - pam-osc needs UDP.'
     else
+        if feedback.receiveCommand then
+            plan.warnings[#plan.warnings + 1] = 'OSC entry "' .. OSC_ENTRY_NAME .. '" has Receive Command on - ' ..
+                'not needed for feedback, and it lets the network send commands to the console. Switch it off.'
+        end
         if tonumber(feedback.port) ~= OSC_DEFAULT_FEEDBACK_PORT then
             plan.warnings[#plan.warnings + 1] = 'OSC entry "' .. OSC_ENTRY_NAME .. '" sends to port ' ..
                 tostring(feedback.port) .. ' (app default ' .. OSC_DEFAULT_FEEDBACK_PORT ..
@@ -1041,30 +1046,64 @@ local function readOscEntries(base)
     return entries
 end
 
-local function childCount(parent)
+local function childNames(parent)
     local ok, children = pcall(function() return parent:Children() end)
-    if ok and children then return #children end
-    return -1
+    if not ok or children == nil then return nil end
+    local names = {}
+    for i, child in ipairs(children) do names[i] = tostring(readProp(child, "Name") or "") end
+    return names
 end
 
--- Removes one child object from its parent (OSC entry rollback, uninstall).
--- Tries the object-API variants MA3 versions offer and only reports success
--- when the child count actually went down.
-local function deleteChild(parent, child)
-    local before = childCount(parent)
-    if before <= 0 then return false end
-    local index = nil
-    local ok, value = pcall(function() return child:Index() end)
-    if ok and tonumber(value) then index = tonumber(value) end
-    if index == nil then
-        ok, value = pcall(function() return child.index end)
-        if ok and tonumber(value) then index = tonumber(value) end
+local function sameExceptRemoved(before, after, position)
+    if #after ~= #before - 1 then return false end
+    local j = 1
+    for i, name in ipairs(before) do
+        if i ~= position then
+            if after[j] ~= name then return false end
+            j = j + 1
+        end
     end
-    if index == nil then return false end
-    pcall(function() parent:Delete(index) end)
-    if childCount(parent) < before then return true end
-    pcall(function() parent:Remove(index) end)
-    return childCount(parent) < before
+    return true
+end
+
+-- Set once a delete removed something other than its target: every later
+-- delete in this plugin run is refused (review: deleteChild must never take
+-- a user's OSC line with it).
+local deleteUnsafe = false
+
+-- Removes the child at `position` (1-based, as Children() lists it) and
+-- verifies that exactly that child is gone and every other child is
+-- unchanged. Returns true on a verified delete. The delete index comes from
+-- the child's own Index() so it uses the API's own numbering; the before/
+-- after comparison catches any mismatch.
+local function deleteChild(parent, position)
+    if deleteUnsafe then return false end
+    local before = childNames(parent)
+    if before == nil or before[position] == nil then return false end
+    local okChildren, children = pcall(function() return parent:Children() end)
+    if not okChildren or children == nil or children[position] == nil then return false end
+    local child = children[position]
+    local index = position
+    local okIndex, value = pcall(function() return child:Index() end)
+    if okIndex and tonumber(value) then index = tonumber(value) end
+
+    for _, method in ipairs({ "Delete", "Remove" }) do
+        pcall(function() parent[method](parent, index) end)
+        local after = childNames(parent)
+        if after == nil then return false end
+        if #after == #before then
+            -- nothing happened: try the next method
+        elseif sameExceptRemoved(before, after, position) then
+            return true
+        else
+            deleteUnsafe = true
+            warnConsole("STOPPED: removing \"" .. before[position] .. "\" changed other entries too - please check " ..
+                "MENU > In & Out > OSC and use Oops if needed. Before: " .. table.concat(before, ", ") ..
+                " / after: " .. table.concat(after, ", "))
+            return false
+        end
+    end
+    return false
 end
 
 -- Appends one entry and verifies every property by reading it back. Returns
@@ -1104,7 +1143,8 @@ local function createOscEntry(base, kind, destinationIp)
     end
     if #failed > 0 then
         local reason = "these settings could not be set: " .. table.concat(failed, ", ")
-        if deleteChild(base, entry) then
+        local names = childNames(base)
+        if names ~= nil and deleteChild(base, #names) then
             return reason .. " (the half-made entry was removed again)"
         end
         return reason .. " - and the half-made entry could not be removed: please delete it by hand"
@@ -1215,12 +1255,12 @@ end
 local function confirmUninstall()
     local ok, answer = pcall(Confirm, "Remove pam-osc?",
         "Deletes the pam-osc QuickKeys, the pam-osc_CMD macro, the OSC entries pam-osc and pam-osc-receive " ..
-        "and this plugin. The pam-osc app loses its connection.")
+        "and this plugin. The pam-osc app loses its connection.", nil, true)
     if not ok then
         Printf('pam-osc: no confirm dialog available - run  Plugin "pam-osc" "uninstall"  to remove pam-osc.')
         return false
     end
-    return answer == true
+    return answer == true or answer == 1 -- the manual documents both
 end
 
 local function runLoop()
@@ -1247,7 +1287,7 @@ local function runLoop()
     -- longer than HEARTBEAT_MAX_AGE; keep the beat fresh around them so a
     -- second press in that window still sees a running plugin.
     writeHeartbeat()
-    createQuickeysIfNotExists()
+    createQuickeysIfNotExists(writeHeartbeat)
     lastBeat = writeHeartbeat()
 
     local destPage = 1
@@ -1454,6 +1494,7 @@ end
 local QUICKKEY_PREFIX = "pam-osc_"
 local CMD_MACRO_NAME = "pam-osc_CMD"
 local PLUGIN_NAME = "pam-osc"
+local OLD_PLUGIN_NAMES = { "pam-osc Start Stop", "pam-osc Settings" } -- before the PAM-13 merge
 local PAM_GLOBAL_VARS = { "opdateOSC", "pamHeartbeat", "pamPing", "pamCmdKey", "pamConfig", "forceReload",
     "automaticResendButtons", "sendColors", "sendNames", "sendTimecode", "fixedPageNr" }
 
@@ -1476,23 +1517,24 @@ local function pamQuickkeyNames()
 end
 
 local function findPamOscEntry(base)
-    local ok, children = pcall(function() return base:Children() end)
-    if not ok or children == nil then return nil end
-    for _, child in ipairs(children) do
-        local name = tostring(readProp(child, "Name") or "")
-        if name == OSC_ENTRY_NAME or name == OSC_RECEIVE_ENTRY_NAME then return child, name end
+    local names = childNames(base)
+    if names == nil then return nil end
+    for position, name in ipairs(names) do
+        if name == OSC_ENTRY_NAME or name == OSC_RECEIVE_ENTRY_NAME then return position, name end
     end
     return nil
 end
 
 local function uninstallFromConsole()
     Printf("pam-osc: removing pam-osc from this console ...")
+    -- Tell the app the request arrived: deleting ~110 QuickKeys can take a while.
+    sendOsc('/status/uninstalling,i,1')
     SetVar(GlobalVars(), "opdateOSC", false) -- the running loop ends on its next tick
 
     -- 1. QuickKeys
     local quickkeys = pamQuickkeyNames()
     for _, name in ipairs(quickkeys) do
-        pcall(Cmd, 'Delete Quickey "' .. name .. '" /NoOops')
+        pcall(Cmd, 'Delete Quickey "' .. name .. '" /NoConfirmation /NoOops')
     end
     local quickkeysLeft = #pamQuickkeyNames()
     local quickkeysRemoved = #quickkeys - quickkeysLeft
@@ -1502,22 +1544,23 @@ local function uninstallFromConsole()
     local okFind, macro = pcall(function() return DataPool().Macros:Find(CMD_MACRO_NAME) end)
     if okFind and macro ~= nil then
         macroExisted = true
-        pcall(Cmd, 'Delete Macro "' .. CMD_MACRO_NAME .. '" /NoOops')
+        pcall(Cmd, 'Delete Macro "' .. CMD_MACRO_NAME .. '" /NoConfirmation /NoOops')
     end
     local okAfter, macroAfter = pcall(function() return DataPool().Macros:Find(CMD_MACRO_NAME) end)
     local macroRemoved = macroExisted and okAfter and macroAfter == nil
 
     -- 3. Tell the app while the feedback line still exists.
-    sendOsc('/status/uninstalled,s,q=' .. quickkeysRemoved .. ';m=' .. (macroRemoved and 1 or 0))
+    sendOsc('/status/uninstalled,ii,' .. quickkeysRemoved .. ',' .. (macroRemoved and 1 or 0))
 
     -- 4. OSC entries, exact names only. Re-read after every delete: indexes shift.
     local oscRemoved, oscFailed = {}, {}
     local base = oscBase()
     if base ~= nil then
-        for _ = 1, 10 do
-            local entry, name = findPamOscEntry(base)
-            if entry == nil then break end
-            if deleteChild(base, entry) then
+        -- At most our two entries plus one stray duplicate; every delete is verified.
+        for _ = 1, 3 do
+            local position, name = findPamOscEntry(base)
+            if position == nil then break end
+            if deleteChild(base, position) then
                 oscRemoved[#oscRemoved + 1] = name
             else
                 oscFailed[#oscFailed + 1] = name
@@ -1541,9 +1584,16 @@ local function uninstallFromConsole()
     end
     Printf("pam-osc: OSC lines with other names were left untouched.")
 
-    -- 6. The plugin itself, last. If MA3 refuses to delete a running plugin,
-    -- say how to finish by hand.
-    local okPlugin = pcall(Cmd, 'Delete Plugin "' .. PLUGIN_NAME .. '" /NoOops')
+    -- 6. Plugins: the pre-2.0.0.4 pair by exact name, then this plugin, last.
+    -- If MA3 refuses to delete a running plugin, say how to finish by hand.
+    for _, oldName in ipairs(OLD_PLUGIN_NAMES) do
+        local okOld, oldPlugin = pcall(function() return DataPool().Plugins:Find(oldName) end)
+        if okOld and oldPlugin ~= nil then
+            pcall(Cmd, 'Delete Plugin "' .. oldName .. '" /NoConfirmation /NoOops')
+            Printf('pam-osc: old plugin "' .. oldName .. '" removed')
+        end
+    end
+    local okPlugin = pcall(Cmd, 'Delete Plugin "' .. PLUGIN_NAME .. '" /NoConfirmation /NoOops')
     local okCheck, stillThere = pcall(function() return DataPool().Plugins:Find(PLUGIN_NAME) end)
     if okPlugin and okCheck and stillThere == nil then
         Printf("pam-osc: plugin removed. pam-osc is gone from this showfile - save the show to keep it that way.")

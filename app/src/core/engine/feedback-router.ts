@@ -29,6 +29,8 @@ export interface FeedbackContext {
   onCmdKeyAck: (executor: number) => void;
   /** /status/uninstalled — the plugin's uninstall report (PAM-18 AC-5). */
   onUninstalled?: (report: { quickkeysRemoved: number; macroRemoved: boolean }) => void;
+  /** /status/uninstalling — the plugin received the request and is working. */
+  onUninstalling?: () => void;
   /** deskLocked / cmdFlags / pluginProtocol changed — the engine emits the console event. */
   onConsoleChanged: () => void;
   log: (line: string) => void;
@@ -67,8 +69,12 @@ export function handleOscMessage(context: FeedbackContext, message: OscMessage):
     if (typeof executor === "number") context.onCmdKeyAck(executor);
     return;
   }
+  if (address === "/status/uninstalling") {
+    context.onUninstalling?.();
+    return;
+  }
   if (address === "/status/uninstalled") {
-    const report = parseUninstallReport(args[0]?.value);
+    const report = parseUninstallReport(args.map((arg) => arg.value));
     if (report) context.onUninstalled?.(report);
     return;
   }
@@ -266,18 +272,15 @@ function handleName(context: FeedbackContext, executor: number, value: unknown):
 }
 
 /**
- * PAM-18 AC-5: the plugin answers "q=<QuickKeys removed>;m=<1|0>". Anything
- * malformed is ignored (EC-2 style) rather than reported as a fake success.
+ * PAM-18 AC-5: the plugin answers with two integers — QuickKeys removed and
+ * 1/0 for the CMD macro (",ii"). Anything malformed is ignored rather than
+ * reported as a fake success.
  */
-export function parseUninstallReport(value: unknown): { quickkeysRemoved: number; macroRemoved: boolean } | undefined {
-  if (typeof value !== "string") return undefined;
-  const fields = new Map<string, string>();
-  for (const part of value.split(";")) {
-    const [key, raw] = part.split("=");
-    if (key && raw !== undefined) fields.set(key.trim(), raw.trim());
-  }
-  const q = fields.get("q");
-  const m = fields.get("m");
-  if (q === undefined || m === undefined || !/^\d+$/.test(q) || (m !== "0" && m !== "1")) return undefined;
-  return { quickkeysRemoved: Number.parseInt(q, 10), macroRemoved: m === "1" };
+export function parseUninstallReport(
+  values: unknown[]
+): { quickkeysRemoved: number; macroRemoved: boolean } | undefined {
+  const [q, m] = values;
+  if (typeof q !== "number" || !Number.isInteger(q) || q < 0) return undefined;
+  if (m !== 0 && m !== 1) return undefined;
+  return { quickkeysRemoved: q, macroRemoved: m === 1 };
 }

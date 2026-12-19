@@ -45,12 +45,20 @@ afterEach(async () => {
 
 const uninstallCommand = 'Plugin "pam-osc" "uninstall"';
 
+function report(quickkeys: number, macro: number) {
+  return [
+    { type: "integer" as const, value: quickkeys },
+    { type: "integer" as const, value: macro },
+  ];
+}
+
 describe("Remove pam-osc from console (PAM-18 AC-5)", () => {
   it("sends the plugin's uninstall argument and resolves with the plugin's report", async () => {
     const { engine, osc } = await startedEngine();
     const pending = engine.uninstallFromConsole();
     await waitFor(() => osc.socket().commands().includes(uninstallCommand));
-    osc.socket().inject({ address: "/status/uninstalled", args: [{ type: "string", value: "q=110;m=1" }] });
+    osc.socket().inject({ address: "/status/uninstalling", args: [{ type: "integer", value: 1 }] });
+    osc.socket().inject({ address: "/status/uninstalled", args: report(110, 1) });
     await expect(pending).resolves.toEqual({ ok: true, quickkeysRemoved: 110, macroRemoved: true });
   });
 
@@ -58,7 +66,20 @@ describe("Remove pam-osc from console (PAM-18 AC-5)", () => {
     const { engine } = await startedEngine();
     const result = await engine.uninstallFromConsole();
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error).toContain("2.0.0.6");
+    if (!result.ok) expect(result.error).toContain("2.0.0.7");
+  });
+
+  it("after the plugin acknowledged, a missing report is 'unknown', not 'not removed'", async () => {
+    const { engine, osc } = await startedEngine();
+    const pending = engine.uninstallFromConsole();
+    await waitFor(() => osc.socket().commands().includes(uninstallCommand));
+    osc.socket().inject({ address: "/status/uninstalling", args: [{ type: "integer", value: 1 }] });
+    const result = await pending;
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.unknown).toBe(true);
+      expect(result.error).toContain("command line feedback");
+    }
   });
 
   it("refuses a second request while one is pending", async () => {
@@ -68,13 +89,13 @@ describe("Remove pam-osc from console (PAM-18 AC-5)", () => {
       ok: false,
       error: "removal already in progress",
     });
-    osc.socket().inject({ address: "/status/uninstalled", args: [{ type: "string", value: "q=0;m=0" }] });
+    osc.socket().inject({ address: "/status/uninstalled", args: report(0, 0) });
     await expect(first).resolves.toEqual({ ok: true, quickkeysRemoved: 0, macroRemoved: false });
   });
 
   it("ignores a report nobody asked for", async () => {
     const { engine, osc } = await startedEngine();
-    osc.socket().inject({ address: "/status/uninstalled", args: [{ type: "string", value: "q=3;m=1" }] });
+    osc.socket().inject({ address: "/status/uninstalled", args: report(3, 1) });
     const result = await engine.uninstallFromConsole();
     expect(result.ok).toBe(false);
   });
@@ -94,12 +115,12 @@ describe("Remove pam-osc from console (PAM-18 AC-5)", () => {
 });
 
 describe("parseUninstallReport", () => {
-  it("reads the plugin's report", () => {
-    expect(parseUninstallReport("q=110;m=1")).toEqual({ quickkeysRemoved: 110, macroRemoved: true });
-    expect(parseUninstallReport("q=0;m=0")).toEqual({ quickkeysRemoved: 0, macroRemoved: false });
+  it("reads the plugin's two integers", () => {
+    expect(parseUninstallReport([110, 1])).toEqual({ quickkeysRemoved: 110, macroRemoved: true });
+    expect(parseUninstallReport([0, 0])).toEqual({ quickkeysRemoved: 0, macroRemoved: false });
   });
   it("ignores malformed reports instead of faking a success", () => {
-    for (const bad of [undefined, 5, "", "q=;m=1", "q=1", "q=-1;m=1", "q=2;m=yes"]) {
+    for (const bad of [[], [5], ["5", 1], [-1, 1], [1.5, 1], [2, 2], [2, "1"]]) {
       expect(parseUninstallReport(bad)).toBeUndefined();
     }
   });

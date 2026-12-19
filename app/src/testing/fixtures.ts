@@ -227,6 +227,7 @@ export const TEST_TIMING: EngineTiming = {
   configHeartbeatMs: 50,
   feedbackResendMs: 30,
   uninstallTimeoutMs: 200,
+  uninstallReportTimeoutMs: 300,
 };
 
 export interface FixtureOptions {
