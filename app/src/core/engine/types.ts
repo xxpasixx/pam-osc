@@ -33,7 +33,18 @@ export interface EngineTiming {
   configHeartbeatMs: number;
   /** PAM-25: replay the feedback cache this often to devices with resendFeedback. */
   feedbackResendMs: number;
+  /** PAM-18 AC-5: wait this long for the plugin's /status/uninstalled answer. */
+  uninstallTimeoutMs: number;
 }
+
+/**
+ * PAM-18 AC-5: result of "Remove pam-osc from console". The plugin reports
+ * QuickKeys + macro before it removes its OSC entries and itself; those last
+ * steps are only visible on the console.
+ */
+export type ConsoleUninstallResult =
+  | { ok: true; quickkeysRemoved: number; macroRemoved: boolean }
+  | { ok: false; error: string };
 
 /** The v1 constants — bit-parity with the Open Stage Control module. */
 export const DEFAULT_TIMING: EngineTiming = {
@@ -47,6 +58,7 @@ export const DEFAULT_TIMING: EngineTiming = {
   cmdAckTimeoutMs: 300,
   configHeartbeatMs: 30000,
   feedbackResendMs: 2000,
+  uninstallTimeoutMs: 6000,
 };
 
 /**

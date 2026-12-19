@@ -4,7 +4,13 @@
  * The preload exposes exactly this surface as `window.pamOsc`.
  */
 
-import type { ConnectionStatus, ConsoleState, DeviceStatus, TrafficDirection } from "../core/engine/types.js";
+import type {
+  ConnectionStatus,
+  ConsoleState,
+  ConsoleUninstallResult,
+  DeviceStatus,
+  TrafficDirection,
+} from "../core/engine/types.js";
 import type { DeviceDefinition, EditorIssue, Mapping, MappingStatus } from "../core/format/index.js";
 import type { ImportSummary, V1SectionCounts } from "../core/import/index.js";
 import type { SettingsDraft } from "../core/settings/schema.js";
@@ -342,6 +348,8 @@ export interface PamOscApi {
   /** `quiet` (PAM-35 AC-8): live polling — no "checking" flicker, no fresh port diagnosis, no log spam. */
   checkConnection(options?: { quiet?: boolean }): Promise<void>;
   runOutputTest(mappingId: string): Promise<{ ok: boolean; error?: string }>;
+  /** PAM-18 AC-5: remove pam-osc (QuickKeys, CMD macro, OSC entries, plugin) from the console. */
+  uninstallFromConsole(): Promise<ConsoleUninstallResult>;
   onConnection(listener: (status: ConnectionStatus) => void): () => void;
   onConsoleState(listener: (state: ConsoleState) => void): () => void;
   onDevices(listener: (statuses: DeviceStatus[]) => void): () => void;
@@ -395,6 +403,7 @@ export const IPC = {
   stopEngine: "pam:stopEngine",
   checkConnection: "pam:checkConnection",
   runOutputTest: "pam:runOutputTest",
+  uninstallFromConsole: "pam:uninstallFromConsole",
   evConnection: "pam:ev:connection",
   evConsoleState: "pam:ev:consoleState",
   evDevices: "pam:ev:devices",

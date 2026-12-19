@@ -27,6 +27,8 @@ export interface FeedbackContext {
   onPluginPong: (version: number) => void;
   /** /status/cmdKeyDone — advances the CMD press queue (PAM-12 AC-11). */
   onCmdKeyAck: (executor: number) => void;
+  /** /status/uninstalled — the plugin's uninstall report (PAM-18 AC-5). */
+  onUninstalled?: (report: { quickkeysRemoved: number; macroRemoved: boolean }) => void;
   /** deskLocked / cmdFlags / pluginProtocol changed — the engine emits the console event. */
   onConsoleChanged: () => void;
   log: (line: string) => void;
@@ -63,6 +65,11 @@ export function handleOscMessage(context: FeedbackContext, message: OscMessage):
   if (address === "/status/cmdKeyDone") {
     const executor = args[0]?.value;
     if (typeof executor === "number") context.onCmdKeyAck(executor);
+    return;
+  }
+  if (address === "/status/uninstalled") {
+    const report = parseUninstallReport(args[0]?.value);
+    if (report) context.onUninstalled?.(report);
     return;
   }
   if (address === "/status/deskLocked") {
@@ -256,4 +263,21 @@ function handleName(context: FeedbackContext, executor: number, value: unknown):
       sendStripText(unitRuntime, entry.control.index, sequence, cue);
     }
   }
+}
+
+/**
+ * PAM-18 AC-5: the plugin answers "q=<QuickKeys removed>;m=<1|0>". Anything
+ * malformed is ignored (EC-2 style) rather than reported as a fake success.
+ */
+export function parseUninstallReport(value: unknown): { quickkeysRemoved: number; macroRemoved: boolean } | undefined {
+  if (typeof value !== "string") return undefined;
+  const fields = new Map<string, string>();
+  for (const part of value.split(";")) {
+    const [key, raw] = part.split("=");
+    if (key && raw !== undefined) fields.set(key.trim(), raw.trim());
+  }
+  const q = fields.get("q");
+  const m = fields.get("m");
+  if (q === undefined || m === undefined || !/^\d+$/.test(q) || (m !== "0" && m !== "1")) return undefined;
+  return { quickkeysRemoved: Number.parseInt(q, 10), macroRemoved: m === "1" };
 }

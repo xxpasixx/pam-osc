@@ -902,23 +902,28 @@ end
 
 -- The properties a freshly created entry gets — the same values as the
 -- maintainer's working console export (gma3_library/inout/osc/pam-osc.xml).
+-- Returned as ordered steps (review BUG-2): the Name lands first so a
+-- half-made entry is still recognised on the next start, then every toggle
+-- goes OFF (a fresh OSCData defaults to all Yes — command receive + send on),
+-- then mode/port/IP, and only last the toggles this entry needs switch ON.
+local OSC_TOGGLES = { "Receive", "ReceiveCommand", "Send", "SendCommand", "EchoInput", "EchoOutput" }
+
 local function oscEntryTemplate(kind, destinationIp)
+    local name, port, enabled
     if kind == "receive" then
-        return {
-            { "Name", OSC_RECEIVE_ENTRY_NAME }, { "Mode", "UDP" },
-            { "Port", tostring(OSC_DEFAULT_RECEIVE_PORT) }, { "DestinationIP", destinationIp },
-            { "Receive", "Yes" }, { "ReceiveCommand", "Yes" },
-            { "Send", "No" }, { "SendCommand", "No" },
-            { "EchoInput", "No" }, { "EchoOutput", "No" }
-        }
+        name, port, enabled = OSC_RECEIVE_ENTRY_NAME, OSC_DEFAULT_RECEIVE_PORT, { Receive = true, ReceiveCommand = true }
+    else
+        name, port, enabled = OSC_ENTRY_NAME, OSC_DEFAULT_FEEDBACK_PORT, { SendCommand = true }
     end
-    return {
-        { "Name", OSC_ENTRY_NAME }, { "Mode", "UDP" },
-        { "Port", tostring(OSC_DEFAULT_FEEDBACK_PORT) }, { "DestinationIP", destinationIp },
-        { "Receive", "No" }, { "ReceiveCommand", "No" },
-        { "Send", "No" }, { "SendCommand", "Yes" },
-        { "EchoInput", "No" }, { "EchoOutput", "No" }
-    }
+    local steps = { { "Name", name } }
+    for _, toggle in ipairs(OSC_TOGGLES) do steps[#steps + 1] = { toggle, "No" } end
+    steps[#steps + 1] = { "Mode", "UDP" }
+    steps[#steps + 1] = { "Port", tostring(port) }
+    steps[#steps + 1] = { "DestinationIP", destinationIp }
+    for _, toggle in ipairs(OSC_TOGGLES) do
+        if enabled[toggle] then steps[#steps + 1] = { toggle, "Yes" } end
+    end
+    return steps
 end
 
 -- Pure planner. `entries` is a list of plain tables
@@ -970,6 +975,13 @@ local function planOscCheck(entries, isOnPC)
     end
     if feedback == nil then
         plan.create[#plan.create + 1] = "feedback"
+    elseif feedback.sendCommand == false then
+        -- Review BUG-4: only a value that was actually read counts (nil = unreadable).
+        plan.warnings[#plan.warnings + 1] = 'OSC entry "' .. OSC_ENTRY_NAME ..
+            '" must have Send Command switched on, or no feedback reaches the app.'
+    elseif feedback.mode ~= nil and feedback.mode ~= "" and not string.find(string.lower(feedback.mode), "udp", 1, true) then
+        plan.warnings[#plan.warnings + 1] = 'OSC entry "' .. OSC_ENTRY_NAME .. '" uses mode ' .. feedback.mode ..
+            ' - pam-osc needs UDP.'
     else
         if tonumber(feedback.port) ~= OSC_DEFAULT_FEEDBACK_PORT then
             plan.warnings[#plan.warnings + 1] = 'OSC entry "' .. OSC_ENTRY_NAME .. '" sends to port ' ..
@@ -1005,31 +1017,82 @@ local function readProp(obj, name)
     return nil
 end
 
+-- nil when the property could not be read, so the planner never warns about
+-- a value it does not actually know (review BUG-4).
+local function optionalFlag(value)
+    if value == nil then return nil end
+    return oscFlag(value)
+end
+
 local function readOscEntries(base)
     local entries = {}
     for _, child in ipairs(base:Children()) do
+        local mode = readProp(child, "Mode")
         entries[#entries + 1] = {
             name = tostring(readProp(child, "Name") or ""),
             port = tonumber(readProp(child, "Port")),
             destinationIp = tostring(readProp(child, "DestinationIP") or ""),
             receive = oscFlag(readProp(child, "Receive")),
-            receiveCommand = oscFlag(readProp(child, "ReceiveCommand"))
+            receiveCommand = oscFlag(readProp(child, "ReceiveCommand")),
+            sendCommand = optionalFlag(readProp(child, "SendCommand")),
+            mode = mode ~= nil and tostring(mode) or nil
         }
     end
     return entries
 end
 
+local function childCount(parent)
+    local ok, children = pcall(function() return parent:Children() end)
+    if ok and children then return #children end
+    return -1
+end
+
+-- Removes one child object from its parent (OSC entry rollback, uninstall).
+-- Tries the object-API variants MA3 versions offer and only reports success
+-- when the child count actually went down.
+local function deleteChild(parent, child)
+    local before = childCount(parent)
+    if before <= 0 then return false end
+    local index = nil
+    local ok, value = pcall(function() return child:Index() end)
+    if ok and tonumber(value) then index = tonumber(value) end
+    if index == nil then
+        ok, value = pcall(function() return child.index end)
+        if ok and tonumber(value) then index = tonumber(value) end
+    end
+    if index == nil then return false end
+    pcall(function() parent:Delete(index) end)
+    if childCount(parent) < before then return true end
+    pcall(function() parent:Remove(index) end)
+    return childCount(parent) < before
+end
+
 -- Appends one entry and verifies every property by reading it back. Returns
--- nil on success or the reason it failed (AC-4 degrades to AC-5).
+-- nil on success or the reason it failed (AC-4 degrades to AC-5). On any
+-- failure the half-made entry is removed again (review BUG-2), so a failed
+-- create can never leave a command-receiving blank line behind or append a
+-- duplicate on every start.
 local function createOscEntry(base, kind, destinationIp)
     local ok, entry = pcall(function() return base:Append() end)
     if not ok or entry == nil then
         return "the Lua API refused to create an OSC entry (" .. tostring(entry) .. ")"
     end
-    local failed = {}
-    for _, prop in ipairs(oscEntryTemplate(kind, destinationIp)) do
-        local key, value = prop[1], prop[2]
+
+    local steps = oscEntryTemplate(kind, destinationIp)
+    local final, order = {}, {}
+    for _, step in ipairs(steps) do
+        local key, value = step[1], step[2]
+        if final[key] == nil then order[#order + 1] = key end
+        final[key] = value
         pcall(function() entry:Set(key, value) end)
+        if key == "Name" and tostring(readProp(entry, "Name")) ~= value then
+            break -- without its name the entry is unrecognisable: roll back now
+        end
+    end
+
+    local failed = {}
+    for _, key in ipairs(order) do
+        local value = final[key]
         local readBack = readProp(entry, key)
         local matches
         if value == "Yes" or value == "No" then
@@ -1040,7 +1103,11 @@ local function createOscEntry(base, kind, destinationIp)
         if not matches then failed[#failed + 1] = key end
     end
     if #failed > 0 then
-        return "the entry was created but these settings could not be set: " .. table.concat(failed, ", ")
+        local reason = "these settings could not be set: " .. table.concat(failed, ", ")
+        if deleteChild(base, entry) then
+            return reason .. " (the half-made entry was removed again)"
+        end
+        return reason .. " - and the half-made entry could not be removed: please delete it by hand"
     end
     return nil
 end
@@ -1101,8 +1168,20 @@ local function now()
 end
 
 local function isLoopRunning()
+    local running = GetVar(GlobalVars(), "opdateOSC") == true
+    local t = now()
+    -- Review BUG-5a: without a clock the heartbeat can't be judged, so fall
+    -- back to the persisted flag alone (old toggle behaviour) instead of
+    -- starting another loop on every press.
+    if t == 0 then return running end
     local beat = tonumber(GetVar(GlobalVars(), "pamHeartbeat") or 0) or 0
-    return GetVar(GlobalVars(), "opdateOSC") == true and beat > 0 and (now() - beat) <= HEARTBEAT_MAX_AGE
+    return running and beat > 0 and (t - beat) <= HEARTBEAT_MAX_AGE
+end
+
+local function writeHeartbeat()
+    local t = now()
+    SetVar(GlobalVars(), "pamHeartbeat", t)
+    return t
 end
 
 local function stopLoop()
@@ -1115,26 +1194,40 @@ end
 -- we want to depend on); a dismissed popup does nothing. Falls back to the old
 -- toggle behaviour (stop) only if no popup can be shown at all.
 local POPUP_STOP, POPUP_SETTINGS, POPUP_CHECK = "Stop pam-osc", "Settings", "Check OSC setup"
+local POPUP_UNINSTALL = "Remove pam-osc from console"
 
 local function chooseWhileRunning()
     local ok, _, value = pcall(PopupInput, {
         title = "pam-osc is running",
         caller = GetFocusDisplay(),
-        items = { POPUP_STOP, POPUP_SETTINGS, POPUP_CHECK }
+        items = { POPUP_STOP, POPUP_SETTINGS, POPUP_CHECK, POPUP_UNINSTALL }
     })
     if not ok then return "stop" end
     if value == POPUP_STOP then return "stop" end
     if value == POPUP_SETTINGS then return "settings" end
     if value == POPUP_CHECK then return "check" end
+    if value == POPUP_UNINSTALL then return "uninstall-confirm" end
     return "cancel"
+end
+
+-- The popup route asks once on the console. The "uninstall" argument (sent by
+-- the app after its own confirm dialog, or typed on purpose) does not.
+local function confirmUninstall()
+    local ok, answer = pcall(Confirm, "Remove pam-osc?",
+        "Deletes the pam-osc QuickKeys, the pam-osc_CMD macro, the OSC entries pam-osc and pam-osc-receive " ..
+        "and this plugin. The pam-osc app loses its connection.")
+    if not ok then
+        Printf('pam-osc: no confirm dialog available - run  Plugin "pam-osc" "uninstall"  to remove pam-osc.')
+        return false
+    end
+    return answer == true
 end
 
 local function runLoop()
     -- Mark as running first, so a second call during the start-up work below
     -- (OSC self-check, QuickKeys) sees a live plugin instead of starting twice.
     SetVar(GlobalVars(), "opdateOSC", true)
-    local lastBeat = now()
-    SetVar(GlobalVars(), "pamHeartbeat", lastBeat)
+    local lastBeat = writeHeartbeat()
 
     -- PAM-16: watch-set + feature flags come from the app's pamConfig when
     -- present (loadConfig applies the watch-set as a side effect); otherwise the
@@ -1150,7 +1243,12 @@ local function runLoop()
 
     Printf("pam-osc: sending feedback to the OSC entry named '" .. OSC_ENTRY_NAME .. "'")
     runOscSelfCheck()
+    -- Review BUG-5b: the self-check + first-run QuickKey creation can take
+    -- longer than HEARTBEAT_MAX_AGE; keep the beat fresh around them so a
+    -- second press in that window still sees a running plugin.
+    writeHeartbeat()
     createQuickeysIfNotExists()
+    lastBeat = writeHeartbeat()
 
     local destPage = 1
     local forceReload = true
@@ -1339,13 +1437,125 @@ local function runLoop()
         coroutine.yield(tick)
     end
 
-    SetVar(GlobalVars(), "pamHeartbeat", 0)
+    -- After an uninstall the flag is gone (nil): leave no GlobalVar behind.
+    if GetVar(GlobalVars(), "opdateOSC") == false then
+        SetVar(GlobalVars(), "pamHeartbeat", 0)
+    end
+end
+
+-- ===========================================================================
+-- Remove pam-osc from this console (PAM-18 AC-5, full uninstall). Order is
+-- comms-last so the app hears the result before its channel goes away:
+--   loop stop -> pam-osc_* QuickKeys -> pam-osc_CMD macro -> report to the app
+--   -> the two pam-osc OSC entries (exact names only) -> GlobalVars -> plugin.
+-- Only pam-osc-named objects are touched; user QuickKeys, macros and OSC
+-- lines with other names stay.
+-- ===========================================================================
+local QUICKKEY_PREFIX = "pam-osc_"
+local CMD_MACRO_NAME = "pam-osc_CMD"
+local PLUGIN_NAME = "pam-osc"
+local PAM_GLOBAL_VARS = { "opdateOSC", "pamHeartbeat", "pamPing", "pamCmdKey", "pamConfig", "forceReload",
+    "automaticResendButtons", "sendColors", "sendNames", "sendTimecode", "fixedPageNr" }
+
+-- Pure: is this pool object one of ours? The name is later embedded in a
+-- quoted Cmd string, so anything with a quote is never treated as ours.
+local function isPamQuickkeyName(name)
+    return type(name) == "string" and string.sub(name, 1, #QUICKKEY_PREFIX) == QUICKKEY_PREFIX
+        and not string.find(name, '"', 1, true)
+end
+
+local function pamQuickkeyNames()
+    local names = {}
+    local ok, children = pcall(function() return DataPool().Quickeys:Children() end)
+    if not ok or children == nil then return names end
+    for _, quickey in ipairs(children) do
+        local name = tostring(readProp(quickey, "Name") or "")
+        if isPamQuickkeyName(name) then names[#names + 1] = name end
+    end
+    return names
+end
+
+local function findPamOscEntry(base)
+    local ok, children = pcall(function() return base:Children() end)
+    if not ok or children == nil then return nil end
+    for _, child in ipairs(children) do
+        local name = tostring(readProp(child, "Name") or "")
+        if name == OSC_ENTRY_NAME or name == OSC_RECEIVE_ENTRY_NAME then return child, name end
+    end
+    return nil
+end
+
+local function uninstallFromConsole()
+    Printf("pam-osc: removing pam-osc from this console ...")
+    SetVar(GlobalVars(), "opdateOSC", false) -- the running loop ends on its next tick
+
+    -- 1. QuickKeys
+    local quickkeys = pamQuickkeyNames()
+    for _, name in ipairs(quickkeys) do
+        pcall(Cmd, 'Delete Quickey "' .. name .. '" /NoOops')
+    end
+    local quickkeysLeft = #pamQuickkeyNames()
+    local quickkeysRemoved = #quickkeys - quickkeysLeft
+
+    -- 2. CMD macro
+    local macroExisted = false
+    local okFind, macro = pcall(function() return DataPool().Macros:Find(CMD_MACRO_NAME) end)
+    if okFind and macro ~= nil then
+        macroExisted = true
+        pcall(Cmd, 'Delete Macro "' .. CMD_MACRO_NAME .. '" /NoOops')
+    end
+    local okAfter, macroAfter = pcall(function() return DataPool().Macros:Find(CMD_MACRO_NAME) end)
+    local macroRemoved = macroExisted and okAfter and macroAfter == nil
+
+    -- 3. Tell the app while the feedback line still exists.
+    sendOsc('/status/uninstalled,s,q=' .. quickkeysRemoved .. ';m=' .. (macroRemoved and 1 or 0))
+
+    -- 4. OSC entries, exact names only. Re-read after every delete: indexes shift.
+    local oscRemoved, oscFailed = {}, {}
+    local base = oscBase()
+    if base ~= nil then
+        for _ = 1, 10 do
+            local entry, name = findPamOscEntry(base)
+            if entry == nil then break end
+            if deleteChild(base, entry) then
+                oscRemoved[#oscRemoved + 1] = name
+            else
+                oscFailed[#oscFailed + 1] = name
+                break
+            end
+        end
+    end
+
+    -- 5. Our GlobalVars.
+    for _, var in ipairs(PAM_GLOBAL_VARS) do
+        pcall(function() DelVar(GlobalVars(), var) end)
+    end
+
+    Printf("pam-osc: removed " .. quickkeysRemoved .. " QuickKeys" ..
+        (quickkeysLeft > 0 and (" (" .. quickkeysLeft .. " could not be removed)") or ""))
+    Printf("pam-osc: CMD macro " .. (macroRemoved and "removed" or (macroExisted and "could NOT be removed" or "was not present")))
+    Printf("pam-osc: OSC entries removed: " .. (#oscRemoved > 0 and table.concat(oscRemoved, ", ") or "none"))
+    if #oscFailed > 0 then
+        warnConsole("could not remove the OSC entry " .. table.concat(oscFailed, ", ") ..
+            " - delete it by hand in MENU > In & Out > OSC.")
+    end
+    Printf("pam-osc: OSC lines with other names were left untouched.")
+
+    -- 6. The plugin itself, last. If MA3 refuses to delete a running plugin,
+    -- say how to finish by hand.
+    local okPlugin = pcall(Cmd, 'Delete Plugin "' .. PLUGIN_NAME .. '" /NoOops')
+    local okCheck, stillThere = pcall(function() return DataPool().Plugins:Find(PLUGIN_NAME) end)
+    if okPlugin and okCheck and stillThere == nil then
+        Printf("pam-osc: plugin removed. pam-osc is gone from this showfile - save the show to keep it that way.")
+    else
+        warnConsole('the plugin "' .. PLUGIN_NAME .. '" could not remove itself - delete it from the plugin pool by hand, then save the show.')
+    end
 end
 
 -- Entry point. Called with an argument (e.g. from a macro:
 --   Plugin "pam-osc" "settings")  it does exactly that: settings | check |
--- stop | start. Without one: start when idle, ask Stop/Settings/Check when
--- the plugin is already running.
+-- stop | start | uninstall. Without one: start when idle, ask
+-- Stop/Settings/Check/Remove when the plugin is already running.
 local function main(displayHandle, argument)
     local action = string.lower(tostring(argument or ""))
     if action == "" then
@@ -1358,6 +1568,10 @@ local function main(displayHandle, argument)
         runOscSelfCheck()
     elseif action == "stop" then
         stopLoop()
+    elseif action == "uninstall" then
+        uninstallFromConsole()
+    elseif action == "uninstall-confirm" then
+        if confirmUninstall() then uninstallFromConsole() end
     elseif action == "start" then
         if isLoopRunning() then
             Printf("pam-osc: already running")
@@ -1365,7 +1579,7 @@ local function main(displayHandle, argument)
             runLoop()
         end
     elseif action ~= "cancel" then
-        Printf('pam-osc: unknown argument "' .. tostring(argument) .. '" - use start, stop, settings or check')
+        Printf('pam-osc: unknown argument "' .. tostring(argument) .. '" - use start, stop, settings, check or uninstall')
     end
 end
 
@@ -1373,7 +1587,8 @@ end
 -- Test hook (never set by MA3): expose the pure config parser so off-console
 -- Lua tests can exercise it without the MA3 API. See pam-OSC.config.test.lua.
 if rawget(_G, "__PAM_OSC_TEST") then
-    _G.__PAM_OSC_TEST = { parsePamConfig = parsePamConfig, planOscCheck = planOscCheck, oscFlag = oscFlag }
+    _G.__PAM_OSC_TEST = { parsePamConfig = parsePamConfig, planOscCheck = planOscCheck, oscFlag = oscFlag,
+        oscEntryTemplate = oscEntryTemplate, isPamQuickkeyName = isPamQuickkeyName }
 end
 
 return main

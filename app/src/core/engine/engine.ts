@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { loadFormat } from "../format/index.js";
 import type { MidiTransport } from "../../transports/midi.js";
-import type { OscMessage, OscSocket, OscTransport } from "../../transports/osc.js";
+import { oscString, type OscMessage, type OscSocket, type OscTransport } from "../../transports/osc.js";
 import { formatMidiIn, formatMidiOut, formatOsc } from "./traffic.js";
 import { cancelCmdTimers, enqueueCmdKey, onCmdKeyAck, type CmdKeyContext } from "./cmd-keys.js";
 import { buildPamConfig, serializePamConfig, ConfigSender, MAX_WATCH_SET } from "./config-handshake.js";
@@ -23,6 +23,7 @@ import { forceReloadMessage, playStartupAnimation, type AnimationHandle } from "
 import { cancelTimecodeTimers } from "./timecode.js";
 import {
   DEFAULT_TIMING,
+  type ConsoleUninstallResult,
   type EngineConfig,
   type EngineEvents,
   type EngineIssue,
@@ -52,6 +53,10 @@ export class Engine {
   /** PAM-25: periodic cache replay for devices with resendFeedback. */
   private resendTimer: ReturnType<typeof setInterval> | undefined;
   private running = false;
+  /** The tapped OSC sender of the running session (traffic log included). */
+  private sendOsc: ((message: OscMessage) => void) | undefined;
+  /** PAM-18 AC-5: the pending "remove from console" request, at most one. */
+  private uninstallPending: ((result: ConsoleUninstallResult) => void) | undefined;
   /** On-demand output tests (PAM-4 AC-4), one per mapping at most. */
   private readonly testAnimations = new Map<string, AnimationHandle>();
 
@@ -110,6 +115,7 @@ export class Engine {
         this.traffic({ direction: "osc-out", text: formatOsc(message) });
         socket.send(message);
       };
+      this.sendOsc = sendOsc;
 
       this.cmdContext = {
         state: this.state,
@@ -240,6 +246,44 @@ export class Engine {
   }
 
   /**
+   * PAM-18 AC-5: asks the console plugin to remove pam-osc from the console
+   * (QuickKeys, CMD macro, its two OSC entries, the plugin). Resolves with the
+   * plugin's report, or with an error when no answer arrives in time (old
+   * plugin, plugin not in this showfile, or no command line to the console).
+   */
+  uninstallFromConsole(): Promise<ConsoleUninstallResult> {
+    if (!this.running || !this.sendOsc) return Promise.resolve({ ok: false, error: "engine is not running" });
+    if (this.uninstallPending) return Promise.resolve({ ok: false, error: "removal already in progress" });
+    const sendOsc = this.sendOsc;
+    this.log("asking the console plugin to remove pam-osc from the console ...");
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        finish({
+          ok: false,
+          error:
+            "no answer from the console plugin - is pam-osc plugin 2.0.0.6 or newer in this showfile, " +
+            "and does the console answer the connection check?",
+        });
+      }, this.timing.uninstallTimeoutMs);
+      const finish = (result: ConsoleUninstallResult) => {
+        clearTimeout(timer);
+        if (this.uninstallPending !== finish) return;
+        this.uninstallPending = undefined;
+        if (result.ok) {
+          this.log(
+            `console plugin removed ${result.quickkeysRemoved} QuickKeys` +
+              (result.macroRemoved ? " and the CMD macro" : "") +
+              "; it now removes its OSC entries and itself"
+          );
+        }
+        resolve(result);
+      };
+      this.uninstallPending = finish;
+      sendOsc({ address: "/cmd", args: [oscString('Plugin "pam-osc" "uninstall"')] });
+    });
+  }
+
+  /**
    * On-demand MIDI output test for one bound device (PAM-4 AC-4). Restores
    * the live feedback state from the cache afterwards (EC-1).
    *
@@ -359,6 +403,7 @@ export class Engine {
       onCmdKeyAck: (executor) => {
         if (this.cmdContext) onCmdKeyAck(this.cmdContext, executor);
       },
+      onUninstalled: (report) => this.uninstallPending?.({ ok: true, ...report }),
       onConsoleChanged: () => this.emitConsole(),
       log: (line) => this.log(line),
     };
@@ -403,6 +448,8 @@ export class Engine {
     cancelTimecodeTimers(this.state);
     cancelCmdTimers(this.state);
     this.cmdContext = undefined;
+    this.sendOsc = undefined;
+    this.uninstallPending?.({ ok: false, error: "the bridge stopped before the console answered" });
     this.deviceManager?.stop();
     this.deviceManager = undefined;
     if (this.socket) {

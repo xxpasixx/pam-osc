@@ -92,6 +92,51 @@ check("onPC sending to 127.0.0.1 -> fine", #p6.warnings == 0)
 local p7 = plan({ { name = "pam-osc", port = 9004, destinationIp = "10.0.0.5", receive = true, receiveCommand = true } }, false)
 check("the feedback entry never doubles as the receive entry", eqlist(p7.create, { "receive" }))
 
+-- Review BUG-4: the feedback entry's Send Command + mode are checked — but only
+-- when they could actually be read (nil = unknown, no warning).
+local p8 = plan({ receiveOk, { name = "pam-osc", port = 9004, destinationIp = "127.0.0.1", sendCommand = false } }, true)
+check("feedback entry with Send Command off -> warning, no ok line", has(p8.warnings, "Send Command") and #p8.ok == 1)
+local p9 = plan({ receiveOk, { name = "pam-osc", port = 9004, destinationIp = "127.0.0.1", sendCommand = true, mode = "TCP" } }, true)
+check("feedback entry on TCP -> warning", has(p9.warnings, "UDP"))
+local p10 = plan({ receiveOk, { name = "pam-osc", port = 9004, destinationIp = "127.0.0.1", sendCommand = true, mode = "UDP" } }, true)
+check("feedback entry on UDP with Send Command -> fine", #p10.warnings == 0 and #p10.ok == 2)
+
+-- Review BUG-2: Name first, every toggle off before any is switched on, and
+-- the final values match the shipped OSC config export.
+local template = assert(_G.__PAM_OSC_TEST.oscEntryTemplate, "oscEntryTemplate not exposed")
+local function finalValues(steps)
+  local final = {}
+  for _, s in ipairs(steps) do final[s[1]] = s[2] end
+  return final
+end
+local function firstYesAfterAllNo(steps)
+  local lastNo, firstYes = 0, math.huge
+  for i, s in ipairs(steps) do
+    if s[2] == "No" then lastNo = i end
+    if s[2] == "Yes" and i < firstYes then firstYes = i end
+  end
+  return lastNo < firstYes
+end
+for _, kind in ipairs({ "receive", "feedback" }) do
+  local steps = template(kind, "127.0.0.1")
+  check(kind .. " template sets Name first", steps[1][1] == "Name")
+  check(kind .. " template switches toggles off before any on", firstYesAfterAllNo(steps))
+end
+local rf = finalValues(template("receive", "127.0.0.1"))
+check("receive entry final values", rf.Name == "pam-osc-receive" and rf.Port == "9003" and rf.Mode == "UDP"
+  and rf.Receive == "Yes" and rf.ReceiveCommand == "Yes" and rf.Send == "No" and rf.SendCommand == "No"
+  and rf.EchoInput == "No" and rf.EchoOutput == "No")
+local ff = finalValues(template("feedback", "10.0.0.9"))
+check("feedback entry final values", ff.Name == "pam-osc" and ff.Port == "9004" and ff.DestinationIP == "10.0.0.9"
+  and ff.SendCommand == "Yes" and ff.Send == "No" and ff.Receive == "No" and ff.ReceiveCommand == "No")
+
+-- PAM-18 AC-5: the uninstall only ever touches pam-osc_ QuickKeys.
+local isPam = assert(_G.__PAM_OSC_TEST.isPamQuickkeyName, "isPamQuickkeyName not exposed")
+check("pam-osc_GO is ours", isPam("pam-osc_GO"))
+check("user QuickKeys are not ours", not isPam("GO") and not isPam("My pam-osc_GO") and not isPam("pam-oscGO"))
+check("a name with a quote is never ours (Cmd embedding)", not isPam('pam-osc_A" ; Delete Show'))
+check("non-strings are not ours", not isPam(nil) and not isPam(12))
+
 if failures == 0 then
   print("\nALL PASS")
   os.exit(0)
