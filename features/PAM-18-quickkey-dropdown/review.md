@@ -37,3 +37,9 @@ AC-5 is now implemented as the design's **full** uninstall: `pam-osc_*` QuickKey
 Two independent review passes (findings: wrong-line delete risk, UI over-claiming, timeout too short for ~110 deletes, `;` in the SendOSC payload, missing confirmations) — all fixed. Tests: `console-uninstall.test.ts` (ack/report/timeout/unclear/stop/refusal paths), Lua tests for the QuickKey name filter and the delete safety.
 
 **Verdict:** code approved for a labelled public beta; **AC-5 stays unverified on onPC** (OSCBase delete, plugin self-delete, `/NoConfirmation`, the `,ii` report). Status In Review until that session.
+
+## Update 2026-12-19 — AC-5 taken out again (plugin 2.0.0.9)
+
+The maintainer decided not to ship the unverified console uninstall: AC-5 moved to Out of Scope (spec delta). Removed: the plugin's uninstall section, the popup entry and `uninstall` argument, the app's engine/IPC/UI path (`uninstallFromConsole`, MA3 Setup card) and `console-uninstall.test.ts`. Kept: `deleteChild` (now used only by PAM-13's rollback of a half-made OSC entry). Checks: `tsc` clean, Vitest 550 passing, Lua tests all pass, no `uninstall` string left in the generated plugin XML.
+
+**Verdict:** AC-1–AC-4 and AC-6 were verified earlier (UI part clean, injection closed); with AC-5 out of scope nothing is left open → **Approved**.

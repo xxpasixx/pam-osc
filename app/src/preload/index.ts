@@ -56,7 +56,6 @@ const api: PamOscApi = {
   stopEngine: () => ipcRenderer.invoke(IPC.stopEngine),
   checkConnection: (options) => ipcRenderer.invoke(IPC.checkConnection, options),
   runOutputTest: (mappingId) => ipcRenderer.invoke(IPC.runOutputTest, mappingId),
-  uninstallFromConsole: () => ipcRenderer.invoke(IPC.uninstallFromConsole),
   onConnection: subscribe(IPC.evConnection),
   onConsoleState: subscribe(IPC.evConsoleState),
   onDevices: subscribe(IPC.evDevices),

@@ -781,7 +781,6 @@ async function main(): Promise<void> {
     engineHost.checkConnection({ quiet });
   });
   handle(IPC.runOutputTest, (_event, mappingId) => engineHost.outputTest(String(mappingId)));
-  handle(IPC.uninstallFromConsole, () => engineHost.uninstallFromConsole());
 
   // ---- window ----
   // Saved bounds from a since-disconnected display would restore the window

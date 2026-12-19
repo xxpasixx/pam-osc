@@ -127,3 +127,7 @@ Checks: `tsc` clean, Vitest 559 passing, Lua off-console tests all pass (incl. a
 
 - **Code: approved for a clearly labelled public beta.** No Critical/High open.
 - **Status stays In Review** until the onPC session confirms: AC-4 (Append/Set/read-back), whether a newly created line receives without a show reload (2026-12-19 observation on onPC 2.5.1.1: input ports were only (re)bound at start-up/show load, toggling Enable Input did not rebind — not yet conclusive), AC-1 re-import replacing the old plugins, AC-7 end to end. The beta notes list these as "not yet verified on real MA3".
+
+## Update 2026-12-19 — console uninstall removed (plugin 2.0.0.9)
+
+PAM-18 AC-5 (remove pam-osc from the console) was taken out before the public beta (maintainer decision; see PAM-18 spec delta). PAM-13 is otherwise unchanged: the BUG-2/4/5 fixes stay, and `deleteChild` with its Ptr/handle guard stays as the rollback for a half-made OSC entry (only runs when creating an entry fails). Status stays **In Review** for the onPC items listed above.

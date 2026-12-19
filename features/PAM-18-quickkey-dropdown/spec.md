@@ -7,7 +7,7 @@
 
 ## Status: Spec'd
 
-**Created:** 2026-07-19 · **Last Updated:** 2026-07-19
+**Created:** 2026-07-19 · **Last Updated:** 2026-12-19
 
 ## Why
 
@@ -32,7 +32,7 @@ The mapping editor exposes the QuickKey action as a **free-text field** ("QuickK
 - [ ] **AC-2** — Given the list of supported QuickKey codes, then it lives in **one canonical place** shared by the app UI and the plugin generation, so the dropdown and the plugin-created QuickKeys cannot drift (today the list exists only inside `pam-OSC.lua`).
 - [ ] **AC-3** — Given an imported v1 mapping or an otherwise unknown key, when it references a code not in the list, then the UI surfaces it clearly (flagged, still selectable/removable) instead of silently accepting a dead value.
 - [ ] **AC-4** — Given executor actions, then they keep using the CMD/command-line + macro path (PAM-12) — this feature does **not** move executors onto QuickKeys; it only improves the hardkey QuickKey UX.
-- [ ] **AC-5** — Given pam-osc has created its QuickKey pool objects on the console, when the user triggers **"Remove QuickKeys"** (uninstall/cleanup), then **all and only** the `pam-osc_*` QuickKeys are deleted from the pool (any user-created QuickKeys are left untouched), and the action reports how many were removed. _(Delta 2026-07-19: maintainer wants an uninstall that takes all QuickKeys back out.)_
+- ~~**AC-5**~~ — _Moved to Out of Scope (delta 2026-12-19), see below._
 - [x] **AC-6** _(delta 2026-07-19, hardening)_ — Before a QuickKey code is embedded in the `Quickey "pam-osc_<CODE>"` `/cmd` string, it is restricted to its safe charset (`[A-Za-z0-9_]`, the canonical catalogue's alphabet), so a hand-edited/imported key cannot break out of the quoted argument (e.g. `A" ; Store Show ; …`). A stripped key matches no pool object (a safe no-op). _(The string-injection was pre-existing in PAM-2's quickKey path; the dropdown already prevents it for normal picks — this closes the imported/hand-edited hole. Low severity: `command` actions still send arbitrary console commands by design under the local-user trust model.)_
 
 ## Out of Scope
@@ -40,6 +40,7 @@ The mapping editor exposes the QuickKey action as a **free-text field** ("QuickK
 - USB HID / keyboard-shortcut triggering — **explicitly not wanted** (maintainer, 2026-07-19) and not available to an OSC bridge anyway (that's EvoFaderWing's hardware-only route). pam-osc stays on QuickKeys for hardkeys.
 - Changing the executor CMD-mode mechanism (PAM-12).
 - Colored/LED feedback on QuickKey buttons (PAM-10).
+- **AC-5 — remove pam-osc from the console (uninstall)** _(delta 2026-12-19)_: was "Given pam-osc has created its QuickKey pool objects, when the user triggers Remove QuickKeys, then all and only the `pam-osc_*` QuickKeys are deleted and the count is reported", later widened to a full uninstall (macro, OSC entries, plugin). Built in plugin 2.0.0.6–2.0.0.8, then **taken out again before the public beta** (maintainer, 2026-12-19): it could not be verified on onPC and it is not important enough to ship unverified console deletes. The code stays in git history (commit 91f351d) if it comes back; parked in `docs/ideas.md`.
 
 ## Open Questions
 
