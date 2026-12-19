@@ -1250,33 +1250,18 @@ end
 -- we want to depend on); a dismissed popup does nothing. Falls back to the old
 -- toggle behaviour (stop) only if no popup can be shown at all.
 local POPUP_STOP, POPUP_SETTINGS, POPUP_CHECK = "Stop pam-osc", "Settings", "Check OSC setup"
-local POPUP_UNINSTALL = "Remove pam-osc from console"
 
 local function chooseWhileRunning()
     local ok, _, value = pcall(PopupInput, {
         title = "pam-osc is running",
         caller = GetFocusDisplay(),
-        items = { POPUP_STOP, POPUP_SETTINGS, POPUP_CHECK, POPUP_UNINSTALL }
+        items = { POPUP_STOP, POPUP_SETTINGS, POPUP_CHECK }
     })
     if not ok then return "stop" end
     if value == POPUP_STOP then return "stop" end
     if value == POPUP_SETTINGS then return "settings" end
     if value == POPUP_CHECK then return "check" end
-    if value == POPUP_UNINSTALL then return "uninstall-confirm" end
     return "cancel"
-end
-
--- The popup route asks once on the console. The "uninstall" argument (sent by
--- the app after its own confirm dialog, or typed on purpose) does not.
-local function confirmUninstall()
-    local ok, answer = pcall(Confirm, "Remove pam-osc?",
-        "Deletes the pam-osc QuickKeys, the pam-osc_CMD macro, the OSC entries pam-osc and pam-osc-receive " ..
-        "and this plugin. The pam-osc app loses its connection.", nil, true)
-    if not ok then
-        Printf('pam-osc: no confirm dialog available - run  Plugin "pam-osc" "uninstall"  to remove pam-osc.')
-        return false
-    end
-    return answer == true or answer == 1 -- the manual documents both
 end
 
 local function runLoop()
@@ -1493,141 +1478,13 @@ local function runLoop()
         coroutine.yield(tick)
     end
 
-    -- After an uninstall the flag is gone (nil): leave no GlobalVar behind.
-    if GetVar(GlobalVars(), "opdateOSC") == false then
-        SetVar(GlobalVars(), "pamHeartbeat", 0)
-    end
-end
-
--- ===========================================================================
--- Remove pam-osc from this console (PAM-18 AC-5, full uninstall). Order is
--- comms-last so the app hears the result before its channel goes away:
---   loop stop -> pam-osc_* QuickKeys -> pam-osc_CMD macro -> report to the app
---   -> the two pam-osc OSC entries (exact names only) -> GlobalVars -> plugin.
--- Only pam-osc-named objects are touched; user QuickKeys, macros and OSC
--- lines with other names stay.
--- ===========================================================================
-local QUICKKEY_PREFIX = "pam-osc_"
-local CMD_MACRO_NAME = "pam-osc_CMD"
-local PLUGIN_NAME = "pam-osc"
-local OLD_PLUGIN_NAMES = { "pam-osc Start Stop", "pam-osc Settings" } -- before the PAM-13 merge
-local PAM_GLOBAL_VARS = { "opdateOSC", "pamHeartbeat", "pamPing", "pamCmdKey", "pamConfig", "forceReload",
-    "automaticResendButtons", "sendColors", "sendNames", "sendTimecode", "fixedPageNr" }
-
--- Pure: is this pool object one of ours? The name is later embedded in a
--- quoted Cmd string, so anything with a quote is never treated as ours.
-local function isPamQuickkeyName(name)
-    return type(name) == "string" and string.sub(name, 1, #QUICKKEY_PREFIX) == QUICKKEY_PREFIX
-        and not string.find(name, '"', 1, true)
-end
-
-local function pamQuickkeyNames()
-    local names = {}
-    local ok, children = pcall(function() return DataPool().Quickeys:Children() end)
-    if not ok or children == nil then return names end
-    for _, quickey in ipairs(children) do
-        local name = tostring(readProp(quickey, "Name") or "")
-        if isPamQuickkeyName(name) then names[#names + 1] = name end
-    end
-    return names
-end
-
-local function findPamOscEntry(base)
-    local ok, children = pcall(function() return base:Children() end)
-    if not ok or children == nil then return nil end
-    for _, child in ipairs(children) do
-        local name = tostring(readProp(child, "Name") or "")
-        if name == OSC_ENTRY_NAME or name == OSC_RECEIVE_ENTRY_NAME then return child, name end
-    end
-    return nil
-end
-
-local function uninstallFromConsole()
-    Printf("pam-osc: removing pam-osc from this console ...")
-    -- Tell the app the request arrived: deleting ~110 QuickKeys can take a while.
-    sendOsc('/status/uninstalling,i,1')
-    SetVar(GlobalVars(), "opdateOSC", false) -- the running loop ends on its next tick
-
-    -- 1. QuickKeys
-    local quickkeys = pamQuickkeyNames()
-    for _, name in ipairs(quickkeys) do
-        pcall(Cmd, 'Delete Quickey "' .. name .. '" /NoConfirmation /NoOops')
-    end
-    local quickkeysLeft = #pamQuickkeyNames()
-    local quickkeysRemoved = #quickkeys - quickkeysLeft
-
-    -- 2. CMD macro
-    local macroExisted = false
-    local okFind, macro = pcall(function() return DataPool().Macros:Find(CMD_MACRO_NAME) end)
-    if okFind and macro ~= nil then
-        macroExisted = true
-        pcall(Cmd, 'Delete Macro "' .. CMD_MACRO_NAME .. '" /NoConfirmation /NoOops')
-    end
-    local okAfter, macroAfter = pcall(function() return DataPool().Macros:Find(CMD_MACRO_NAME) end)
-    local macroRemoved = macroExisted and okAfter and macroAfter == nil
-
-    -- 3. Tell the app while the feedback line still exists.
-    sendOsc('/status/uninstalled,ii,' .. quickkeysRemoved .. ',' .. (macroRemoved and 1 or 0))
-
-    -- 4. OSC entries, exact names only. Re-read after every delete: indexes shift.
-    local oscRemoved, oscFailed = {}, {}
-    local base = oscBase()
-    if base ~= nil then
-        -- At most our two entries plus one stray duplicate; every delete is verified.
-        for _ = 1, 3 do
-            local entry, name = findPamOscEntry(base)
-            if entry == nil then break end
-            if deleteChild(base, entry) then
-                oscRemoved[#oscRemoved + 1] = name
-            else
-                oscFailed[#oscFailed + 1] = name
-                break
-            end
-        end
-    end
-
-    -- 5. Our GlobalVars.
-    for _, var in ipairs(PAM_GLOBAL_VARS) do
-        pcall(function() DelVar(GlobalVars(), var) end)
-    end
-
-    Printf("pam-osc: removed " .. quickkeysRemoved .. " QuickKeys" ..
-        (quickkeysLeft > 0 and (" (" .. quickkeysLeft .. " could not be removed)") or ""))
-    Printf("pam-osc: CMD macro " .. (macroRemoved and "removed" or (macroExisted and "could NOT be removed" or "was not present")))
-    Printf("pam-osc: OSC entries removed: " .. (#oscRemoved > 0 and table.concat(oscRemoved, ", ") or "none"))
-    if #oscFailed > 0 then
-        warnConsole("could not remove the OSC entry " .. table.concat(oscFailed, ", ") ..
-            " - delete it by hand in MENU > In & Out > OSC.")
-    end
-    Printf("pam-osc: OSC lines with other names were left untouched.")
-
-    -- 6. Plugins: the pre-2.0.0.4 pair by exact name, then this plugin, last.
-    -- If MA3 refuses to delete a running plugin, say how to finish by hand.
-    for _, oldName in ipairs(OLD_PLUGIN_NAMES) do
-        local okOld, oldPlugin = pcall(function() return DataPool().Plugins:Find(oldName) end)
-        if okOld and oldPlugin ~= nil then
-            pcall(Cmd, 'Delete Plugin "' .. oldName .. '" /NoConfirmation /NoOops')
-            local okGone, gone = pcall(function() return DataPool().Plugins:Find(oldName) == nil end)
-            if okGone and gone then
-                Printf('pam-osc: old plugin "' .. oldName .. '" removed')
-            else
-                warnConsole('could not remove the old plugin "' .. oldName .. '" - delete it from the plugin pool by hand.')
-            end
-        end
-    end
-    local okPlugin = pcall(Cmd, 'Delete Plugin "' .. PLUGIN_NAME .. '" /NoConfirmation /NoOops')
-    local okCheck, stillThere = pcall(function() return DataPool().Plugins:Find(PLUGIN_NAME) end)
-    if okPlugin and okCheck and stillThere == nil then
-        Printf("pam-osc: plugin removed. pam-osc is gone from this showfile - save the show to keep it that way.")
-    else
-        warnConsole('the plugin "' .. PLUGIN_NAME .. '" could not remove itself - delete it from the plugin pool by hand, then save the show.')
-    end
+    SetVar(GlobalVars(), "pamHeartbeat", 0)
 end
 
 -- Entry point. Called with an argument (e.g. from a macro:
 --   Plugin "pam-osc" "settings")  it does exactly that: settings | check |
--- stop | start | uninstall. Without one: start when idle, ask
--- Stop/Settings/Check/Remove when the plugin is already running.
+-- stop | start. Without one: start when idle, ask Stop/Settings/Check when
+-- the plugin is already running.
 local function main(displayHandle, argument)
     local action = string.lower(tostring(argument or ""))
     if action == "" then
@@ -1640,10 +1497,6 @@ local function main(displayHandle, argument)
         runOscSelfCheck()
     elseif action == "stop" then
         stopLoop()
-    elseif action == "uninstall" then
-        uninstallFromConsole()
-    elseif action == "uninstall-confirm" then
-        if confirmUninstall() then uninstallFromConsole() end
     elseif action == "start" then
         if isLoopRunning() then
             Printf("pam-osc: already running")
@@ -1651,7 +1504,7 @@ local function main(displayHandle, argument)
             runLoop()
         end
     elseif action ~= "cancel" then
-        Printf('pam-osc: unknown argument "' .. tostring(argument) .. '" - use start, stop, settings, check or uninstall')
+        Printf('pam-osc: unknown argument "' .. tostring(argument) .. '" - use start, stop, settings or check')
     end
 end
 
@@ -1660,7 +1513,7 @@ end
 -- Lua tests can exercise it without the MA3 API. See pam-OSC.config.test.lua.
 if rawget(_G, "__PAM_OSC_TEST") then
     _G.__PAM_OSC_TEST = { parsePamConfig = parsePamConfig, planOscCheck = planOscCheck, oscFlag = oscFlag,
-        oscEntryTemplate = oscEntryTemplate, isPamQuickkeyName = isPamQuickkeyName,
+        oscEntryTemplate = oscEntryTemplate,
         sameExceptRemoved = sameExceptRemoved, deleteChild = deleteChild }
 end
 

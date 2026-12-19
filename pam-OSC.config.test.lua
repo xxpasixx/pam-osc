@@ -130,13 +130,6 @@ local ff = finalValues(template("feedback", "10.0.0.9"))
 check("feedback entry final values", ff.Name == "pam-osc" and ff.Port == "9004" and ff.DestinationIP == "10.0.0.9"
   and ff.SendCommand == "Yes" and ff.Send == "No" and ff.Receive == "No" and ff.ReceiveCommand == "No")
 
--- PAM-18 AC-5: the uninstall only ever touches pam-osc_ QuickKeys.
-local isPam = assert(_G.__PAM_OSC_TEST.isPamQuickkeyName, "isPamQuickkeyName not exposed")
-check("pam-osc_GO is ours", isPam("pam-osc_GO"))
-check("user QuickKeys are not ours", not isPam("GO") and not isPam("My pam-osc_GO") and not isPam("pam-oscGO"))
-check("a name with a quote is never ours (Cmd embedding)", not isPam('pam-osc_A" ; Delete Show'))
-check("non-strings are not ours", not isPam(nil) and not isPam(12))
-
 -- Review BUG-4 follow-ups: an enum/number mode is not a TCP warning; Receive
 -- Command on the send entry is flagged.
 local p11 = plan({ receiveOk, { name = "pam-osc", port = 9004, destinationIp = "127.0.0.1", sendCommand = true, mode = "0" } }, true)

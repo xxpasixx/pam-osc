@@ -28,3 +28,4 @@
 - PAM-35 Review BUG-2 (Low): Wizard Schritt 3 „Next“ geht weiter, auch wenn Speichern fehlschlägt — Fehler anzeigen und stehen bleiben (seit PAM-14, 2026-10-08)
 - PAM-35 Review BUG-4 (Low): nur eine lokale Adresse, die nicht im Subnetz der Konsole liegt → wird still gewählt; Hinweis „liegt nicht im Netz der Konsole — Konsolen-IP prüfen“ anzeigen (2026-10-08)
 - PAM-35 Review BUG-5 (Low): Wizard Schritt 6 sagt „You're live“, auch wenn ein gewähltes Mapping keinen DeviceStatus hat — alle gewählten Controller mit bound/missing listen (2026-10-08)
+- „Remove pam-osc from console“ (Uninstall: QuickKeys, CMD-Makro, OSC-Zeilen, Plugin) — war PAM-18 AC-5, vor der Public Beta wieder rausgenommen, weil auf onPC nicht verifiziert; Code in Git-History (91f351d) (2026-12-19)

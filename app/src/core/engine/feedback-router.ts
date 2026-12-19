@@ -27,10 +27,6 @@ export interface FeedbackContext {
   onPluginPong: (version: number) => void;
   /** /status/cmdKeyDone — advances the CMD press queue (PAM-12 AC-11). */
   onCmdKeyAck: (executor: number) => void;
-  /** /status/uninstalled — the plugin's uninstall report (PAM-18 AC-5). */
-  onUninstalled?: (report: { quickkeysRemoved: number; macroRemoved: boolean }) => void;
-  /** /status/uninstalling — the plugin received the request and is working. */
-  onUninstalling?: () => void;
   /** deskLocked / cmdFlags / pluginProtocol changed — the engine emits the console event. */
   onConsoleChanged: () => void;
   log: (line: string) => void;
@@ -67,15 +63,6 @@ export function handleOscMessage(context: FeedbackContext, message: OscMessage):
   if (address === "/status/cmdKeyDone") {
     const executor = args[0]?.value;
     if (typeof executor === "number") context.onCmdKeyAck(executor);
-    return;
-  }
-  if (address === "/status/uninstalling") {
-    context.onUninstalling?.();
-    return;
-  }
-  if (address === "/status/uninstalled") {
-    const report = parseUninstallReport(args.map((arg) => arg.value));
-    if (report) context.onUninstalled?.(report);
     return;
   }
   if (address === "/status/deskLocked") {
@@ -269,18 +256,4 @@ function handleName(context: FeedbackContext, executor: number, value: unknown):
       sendStripText(unitRuntime, entry.control.index, sequence, cue);
     }
   }
-}
-
-/**
- * PAM-18 AC-5: the plugin answers with two integers — QuickKeys removed and
- * 1/0 for the CMD macro (",ii"). Anything malformed is ignored rather than
- * reported as a fake success.
- */
-export function parseUninstallReport(
-  values: unknown[]
-): { quickkeysRemoved: number; macroRemoved: boolean } | undefined {
-  const [q, m] = values;
-  if (typeof q !== "number" || !Number.isInteger(q) || q < 0) return undefined;
-  if (m !== 0 && m !== 1) return undefined;
-  return { quickkeysRemoved: q, macroRemoved: m === 1 };
 }
