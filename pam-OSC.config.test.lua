@@ -137,6 +137,44 @@ check("user QuickKeys are not ours", not isPam("GO") and not isPam("My pam-osc_G
 check("a name with a quote is never ours (Cmd embedding)", not isPam('pam-osc_A" ; Delete Show'))
 check("non-strings are not ours", not isPam(nil) and not isPam(12))
 
+-- Review BUG-4 follow-ups: an enum/number mode is not a TCP warning; Receive
+-- Command on the send entry is flagged.
+local p11 = plan({ receiveOk, { name = "pam-osc", port = 9004, destinationIp = "127.0.0.1", sendCommand = true, mode = "0" } }, true)
+check("numeric mode is not mistaken for TCP", #p11.warnings == 0)
+local p12 = plan({ receiveOk, { name = "pam-osc", port = 9004, destinationIp = "127.0.0.1", receiveCommand = true } }, true)
+check("Receive Command on the send entry is flagged", has(p12.warnings, "Receive Command"))
+
+local same = assert(_G.__PAM_OSC_TEST.sameExceptRemoved, "sameExceptRemoved not exposed")
+check("sameExceptRemoved: exact removal", same({ "a", "b", "c" }, { "a", "c" }, 2))
+check("sameExceptRemoved: wrong one gone", not same({ "a", "b", "c" }, { "b", "c" }, 2))
+check("sameExceptRemoved: nothing gone", not same({ "a", "b" }, { "a", "b" }, 1))
+
+-- Review N1: deleteChild against a fake OSCBase. HandleToInt / Ptr / Delete
+-- are the MA3 API surface it relies on.
+local del = assert(_G.__PAM_OSC_TEST.deleteChild, "deleteChild not exposed")
+_G.HandleToInt = function(h) return h.id end
+_G.ErrPrintf = function() end
+_G.Printf = function() end
+local function fakeBase(names, opts)
+  opts = opts or {}
+  local base = { kids = {} }
+  for i, n in ipairs(names) do base.kids[i] = { id = 100 + i, Name = n, Get = function(self, k) return self[k] end } end
+  function base:Children() local c = {} for i, k in ipairs(self.kids) do c[i] = k end return c end
+  function base:Ptr(i) return self.kids[i + (opts.ptrOffset or 0)] end
+  function base:Delete(i) table.remove(self.kids, i + (opts.deleteOffset or 0)) end
+  return base
+end
+local function namesOf(b) local n = {} for i, k in ipairs(b.kids) do n[i] = k.Name end return table.concat(n, ",") end
+
+local b1 = fakeBase({ "Companion", "pam-osc-receive", "pam-osc", "TouchOSC" })
+check("deleteChild removes exactly the target", del(b1, b1.kids[3]) and namesOf(b1) == "Companion,pam-osc-receive,TouchOSC")
+local b2 = fakeBase({ "Companion", "pam-osc", "TouchOSC" }, { ptrOffset = -1 })
+check("deleteChild refuses when the index does not point at the target", not del(b2, b2.kids[2]) and namesOf(b2) == "Companion,pam-osc,TouchOSC")
+local b3 = fakeBase({ "Companion", "pam-osc", "TouchOSC" }, { deleteOffset = -1 })
+check("deleteChild reports a wrong delete as failure", not del(b3, b3.kids[2]))
+local b4 = fakeBase({ "pam-osc" })
+check("...and refuses every later delete in this run", not del(b4, b4.kids[1]) and namesOf(b4) == "pam-osc")
+
 if failures == 0 then
   print("\nALL PASS")
   os.exit(0)

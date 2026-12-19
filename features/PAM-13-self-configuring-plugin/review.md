@@ -107,3 +107,23 @@ I did not run the full suite. Everything that touches the MA3 API is static revi
 - Once BUG-1 is fixed, a **beta test build is OK** for the onPC session tonight. The OSC self-check is read-only on existing entries and pcall-guarded throughout, so it can't damage a show.
 - BUG-2 and BUG-3 should be fixed, or explicitly accepted, before Approved. BUG-2 should be fixed before a public beta.
 - Still open, verify on onPC: AC-4 (Append/Set/read-back for every property), the PopupInput return value, `os.time`, `HostType()`, whether a new line becomes active without toggling OSC, session sync, AC-1 re-import replaces the old Start Stop plugin, and AC-7 end to end.
+
+## Re-review — 2026-12-19 (commits baf81c0, f318089, plugin 2.0.0.8)
+
+Two independent review passes over the fixes; every finding below was fixed and re-checked.
+
+| Item | Status |
+| ---- | ------ |
+| BUG-1 settings dialog handle | fixed (9f79314) |
+| BUG-2 half-made entry on a failed create | fixed — Name first, all toggles off, then mode/port/IP, then the needed toggles on; any read-back failure deletes the appended entry (by handle) again |
+| BUG-3 another tool's command line taken as ours | fixed (9f79314) — the default-port line is preferred; a hand-made line on another port is still accepted with a port warning (EC-2, by design) |
+| BUG-4 send entry not checked | fixed — Send Command off and a TCP mode warn (only when the value was readable); Receive Command on the send entry is flagged |
+| BUG-5 second loop | fixed — no-clock fallback to the flag; heartbeat refreshed during the OSC check and the QuickKey creation; release note "stop the old plugin before re-importing" |
+| Delete safety (new, from the uninstall work) | `deleteChild` deletes only after `Ptr(index)` is confirmed to be the very object (handle identity), then verifies by name list that exactly that entry is gone; any mismatch stops all later deletes with a console warning |
+
+Checks: `tsc` clean, Vitest 559 passing, Lua off-console tests all pass (incl. a fake-OSCBase test for the delete safety: correct delete, index mismatch refused, wrong delete detected and latched).
+
+### Verdict
+
+- **Code: approved for a clearly labelled public beta.** No Critical/High open.
+- **Status stays In Review** until the onPC session confirms: AC-4 (Append/Set/read-back), whether a newly created line receives without a show reload (2026-12-19 observation on onPC 2.5.1.1: input ports were only (re)bound at start-up/show load, toggling Enable Input did not rebind — not yet conclusive), AC-1 re-import replacing the old plugins, AC-7 end to end. The beta notes list these as "not yet verified on real MA3".

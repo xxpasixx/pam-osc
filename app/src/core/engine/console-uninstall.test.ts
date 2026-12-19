@@ -66,7 +66,7 @@ describe("Remove pam-osc from console (PAM-18 AC-5)", () => {
     const { engine } = await startedEngine();
     const result = await engine.uninstallFromConsole();
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error).toContain("2.0.0.7");
+    if (!result.ok) expect(result.error).toContain("2.0.0.8");
   });
 
   it("after the plugin acknowledged, a missing report is 'unknown', not 'not removed'", async () => {

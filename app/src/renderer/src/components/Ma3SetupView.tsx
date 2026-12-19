@@ -585,18 +585,27 @@ function RemoveFromConsoleCard({ check }: { check?: CheckContext }) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ConsoleUninstallResult | undefined>();
+  const [bridgeStopped, setBridgeStopped] = useState<boolean | undefined>();
   const pluginAnswers = check?.engineState === "running" && check.connection?.state === "connected";
 
   const run = useCallback(async () => {
     setConfirming(false);
     setBusy(true);
     setResult(undefined);
+    setBridgeStopped(undefined);
     try {
       const outcome = await window.pamOsc.uninstallFromConsole();
       setResult(outcome);
       // The console side is gone: stop the bridge so its periodic config sync
       // can't recreate anything over a surviving command line (review finding 7).
-      if (outcome.ok) await window.pamOsc.stopEngine();
+      if (outcome.ok) {
+        try {
+          await window.pamOsc.stopEngine();
+          setBridgeStopped(true);
+        } catch {
+          setBridgeStopped(false);
+        }
+      }
     } catch (error) {
       setResult({ ok: false, error: error instanceof Error ? error.message : String(error) });
     } finally {
@@ -624,13 +633,14 @@ function RemoveFromConsoleCard({ check }: { check?: CheckContext }) {
           <p className="board" role="status">
             ✓ The console removed {result.quickkeysRemoved} QuickKeys
             {result.macroRemoved ? " and the CMD macro" : ""} and is now removing its OSC entries and the plugin — the
-            console’s command line feedback shows whether that worked. The bridge was stopped. Save the show on the
-            console.
+            console’s command line feedback shows whether that worked.{" "}
+            {bridgeStopped === true && "The bridge was stopped. "}
+            {bridgeStopped === false && "Stop the bridge yourself (Status tab). "} Save the show on the console.
           </p>
         )}
         {result && !result.ok && (
           <p className="board" role="alert">
-            {result.unknown ? "Unclear: " : "Not removed: "}
+            {result.unknown ? "Unclear: " : "Not done: "}
             {result.error}
           </p>
         )}

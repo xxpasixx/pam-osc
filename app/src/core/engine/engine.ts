@@ -295,7 +295,7 @@ export class Engine {
           pending.finish({
             ok: false,
             error:
-              "no answer from the console plugin - is pam-osc plugin 2.0.0.7 or newer in this showfile, " +
+              "no answer from the console plugin - is pam-osc plugin 2.0.0.8 or newer in this showfile, " +
               "and does the console answer the connection check?",
           }),
         this.timing.uninstallTimeoutMs

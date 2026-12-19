@@ -1071,38 +1071,55 @@ end
 -- a user's OSC line with it).
 local deleteUnsafe = false
 
--- Removes the child at `position` (1-based, as Children() lists it) and
--- verifies that exactly that child is gone and every other child is
--- unchanged. Returns true on a verified delete. The delete index comes from
--- the child's own Index() so it uses the API's own numbering; the before/
--- after comparison catches any mismatch.
-local function deleteChild(parent, position)
-    if deleteUnsafe then return false end
-    local before = childNames(parent)
-    if before == nil or before[position] == nil then return false end
-    local okChildren, children = pcall(function() return parent:Children() end)
-    if not okChildren or children == nil or children[position] == nil then return false end
-    local child = children[position]
-    local index = position
-    local okIndex, value = pcall(function() return child:Index() end)
-    if okIndex and tonumber(value) then index = tonumber(value) end
+local function handleId(handle)
+    if handle == nil then return nil end
+    local ok, value = pcall(HandleToInt, handle)
+    if ok and value ~= nil then return value end
+    return nil
+end
 
-    for _, method in ipairs({ "Delete", "Remove" }) do
-        pcall(function() parent[method](parent, index) end)
-        local after = childNames(parent)
-        if after == nil then return false end
-        if #after == #before then
-            -- nothing happened: try the next method
-        elseif sameExceptRemoved(before, after, position) then
-            return true
-        else
-            deleteUnsafe = true
-            warnConsole("STOPPED: removing \"" .. before[position] .. "\" changed other entries too - please check " ..
-                "MENU > In & Out > OSC and use Oops if needed. Before: " .. table.concat(before, ", ") ..
-                " / after: " .. table.concat(after, ", "))
-            return false
+-- Removes exactly `child` from `parent` (review N1). Before deleting, the
+-- API's own pointer at the index (Ptr is documented 1-based, like Children())
+-- must be this very object - otherwise nothing is deleted. Afterwards the
+-- names are compared: the target must be gone and every other child
+-- unchanged; anything else stops all later deletes and warns loudly.
+local function deleteChild(parent, child)
+    if deleteUnsafe then return false end
+    local id = handleId(child)
+    if id == nil then return false end
+    local okChildren, children = pcall(function() return parent:Children() end)
+    if not okChildren or children == nil then return false end
+    local position = nil
+    for i, c in ipairs(children) do
+        if handleId(c) == id then position = i break end
+    end
+    if position == nil then return false end
+    local okPtr, atIndex = pcall(function() return parent:Ptr(position) end)
+    if not okPtr or handleId(atIndex) ~= id then
+        warnConsole("refused to delete an OSC entry: its index could not be confirmed. Nothing was deleted.")
+        return false
+    end
+    local before = childNames(parent)
+    if before == nil then return false end
+
+    -- Remove only when Delete is not available at all (review N2): never two deletes.
+    local okDelete = pcall(function() parent:Delete(position) end)
+    if not okDelete then pcall(function() parent:Remove(position) end) end
+
+    local after = childNames(parent)
+    if after == nil then return false end
+    if #after == #before then return false end -- nothing happened
+    local stillThere = false
+    local okAfter, afterChildren = pcall(function() return parent:Children() end)
+    if okAfter and afterChildren then
+        for _, c in ipairs(afterChildren) do
+            if handleId(c) == id then stillThere = true break end
         end
     end
+    if not stillThere and sameExceptRemoved(before, after, position) then return true end
+    deleteUnsafe = true
+    warnConsole("STOPPED: removing \"" .. tostring(before[position]) .. "\" changed other entries too - please check " ..
+        "MENU > In & Out > OSC. Before: " .. table.concat(before, ", ") .. " / after: " .. table.concat(after, ", "))
     return false
 end
 
@@ -1143,8 +1160,7 @@ local function createOscEntry(base, kind, destinationIp)
     end
     if #failed > 0 then
         local reason = "these settings could not be set: " .. table.concat(failed, ", ")
-        local names = childNames(base)
-        if names ~= nil and deleteChild(base, #names) then
+        if deleteChild(base, entry) then
             return reason .. " (the half-made entry was removed again)"
         end
         return reason .. " - and the half-made entry could not be removed: please delete it by hand"
@@ -1517,10 +1533,11 @@ local function pamQuickkeyNames()
 end
 
 local function findPamOscEntry(base)
-    local names = childNames(base)
-    if names == nil then return nil end
-    for position, name in ipairs(names) do
-        if name == OSC_ENTRY_NAME or name == OSC_RECEIVE_ENTRY_NAME then return position, name end
+    local ok, children = pcall(function() return base:Children() end)
+    if not ok or children == nil then return nil end
+    for _, child in ipairs(children) do
+        local name = tostring(readProp(child, "Name") or "")
+        if name == OSC_ENTRY_NAME or name == OSC_RECEIVE_ENTRY_NAME then return child, name end
     end
     return nil
 end
@@ -1558,9 +1575,9 @@ local function uninstallFromConsole()
     if base ~= nil then
         -- At most our two entries plus one stray duplicate; every delete is verified.
         for _ = 1, 3 do
-            local position, name = findPamOscEntry(base)
-            if position == nil then break end
-            if deleteChild(base, position) then
+            local entry, name = findPamOscEntry(base)
+            if entry == nil then break end
+            if deleteChild(base, entry) then
                 oscRemoved[#oscRemoved + 1] = name
             else
                 oscFailed[#oscFailed + 1] = name
@@ -1590,7 +1607,12 @@ local function uninstallFromConsole()
         local okOld, oldPlugin = pcall(function() return DataPool().Plugins:Find(oldName) end)
         if okOld and oldPlugin ~= nil then
             pcall(Cmd, 'Delete Plugin "' .. oldName .. '" /NoConfirmation /NoOops')
-            Printf('pam-osc: old plugin "' .. oldName .. '" removed')
+            local okGone, gone = pcall(function() return DataPool().Plugins:Find(oldName) == nil end)
+            if okGone and gone then
+                Printf('pam-osc: old plugin "' .. oldName .. '" removed')
+            else
+                warnConsole('could not remove the old plugin "' .. oldName .. '" - delete it from the plugin pool by hand.')
+            end
         end
     end
     local okPlugin = pcall(Cmd, 'Delete Plugin "' .. PLUGIN_NAME .. '" /NoConfirmation /NoOops')
@@ -1638,7 +1660,8 @@ end
 -- Lua tests can exercise it without the MA3 API. See pam-OSC.config.test.lua.
 if rawget(_G, "__PAM_OSC_TEST") then
     _G.__PAM_OSC_TEST = { parsePamConfig = parsePamConfig, planOscCheck = planOscCheck, oscFlag = oscFlag,
-        oscEntryTemplate = oscEntryTemplate, isPamQuickkeyName = isPamQuickkeyName }
+        oscEntryTemplate = oscEntryTemplate, isPamQuickkeyName = isPamQuickkeyName,
+        sameExceptRemoved = sameExceptRemoved, deleteChild = deleteChild }
 end
 
 return main
